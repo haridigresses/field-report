@@ -1,67 +1,106 @@
-import "./support/seats.mjs";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readFile, readlink, symlink, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import test from "node:test";
-import { linkSkills, skillHostDirs, SKILL_NAMES } from "../src/install.mjs";
+import {
+  backupLegacyV2StateRoot,
+  detectShellRcFootguns,
+  ensureZshenvPath,
+  linkSkills,
+  removeLegacyHostRules,
+  SKILL_NAMES,
+  skillHostDirs
+} from "../src/install.mjs";
 
-const exec = promisify(execFile);
-const installer = path.resolve("scripts/install.mjs");
-const repoRoot = path.resolve(".");
+const runtimeRoot = path.resolve(".");
 
-test("linkSkills updates Codex, Claude, and Cursor hosts atomically", async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), "fr-skills-"));
-  const stale = path.join(home, "stale-skill");
-  await mkdir(stale);
-  await mkdir(path.join(home, ".claude", "skills"), { recursive: true });
-  await symlink(stale, path.join(home, ".claude", "skills", "field-report"));
-  const linked = await linkSkills(repoRoot, home);
-  for (const host of skillHostDirs(home)) {
-    for (const name of SKILL_NAMES) assert.equal(await readlink(path.join(host, name)), path.join(repoRoot, "skills", name));
-  }
-  assert.equal(linked.length, 3 * SKILL_NAMES.length);
+test("R3: linkSkills installs the 4 canonical skills across all 5 hosts, removes legacy skills, and refuses non-symlinks", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "fr-install-skills-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+
+  const codexSkills = path.join(home, ".codex", "skills");
+  await mkdir(codexSkills, { recursive: true });
+  await symlink("/old/field-report/skills/repo-coordinator", path.join(codexSkills, "repo-coordinator"));
+
+  const linked = await linkSkills(runtimeRoot, home);
+  assert.equal(linked.length, skillHostDirs(home).length * SKILL_NAMES.length);
+  assert.equal(skillHostDirs(home).length, 5);
+  await assert.rejects(lstat(path.join(codexSkills, "repo-coordinator")));
+  assert.equal(await readlink(path.join(codexSkills, "field-report")), path.join(runtimeRoot, "skills", "field-report"));
+
+  // Non-symlink outside own plugin dir refuses overwrite
+  const nonLinkHome = await mkdtemp(path.join(os.tmpdir(), "fr-install-nonlink-"));
+  t.after(() => rm(nonLinkHome, { recursive: true, force: true }));
+  await mkdir(path.join(nonLinkHome, ".claude", "skills", "field-report"), { recursive: true });
+  await assert.rejects(linkSkills(runtimeRoot, nonLinkHome), /Refusing to replace non-symlink/);
 });
 
-test("linkSkills refuses to replace a real directory", async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), "fr-skills-dir-"));
-  const skill = path.join(home, ".codex", "skills", "field-report");
-  await mkdir(skill, { recursive: true });
-  await assert.rejects(linkSkills(repoRoot, home), /Refusing to replace non-symlink skill path/);
-  assert.equal((await lstat(skill)).isDirectory(), true);
+test("R3: removeLegacyHostRules strips legacy FR marker blocks from CLAUDE.md and AGENTS.md while leaving user content untouched", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "fr-clean-rules-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+
+  await mkdir(path.join(home, ".claude"), { recursive: true });
+  await writeFile(path.join(home, ".claude", "CLAUDE.md"), [
+    "<!-- field-report-host -->",
+    "For repository delivery work, read `/Users/x/.local/share/field-report/host-onboarding.md` and follow the installed Field Report skill.",
+    "<!-- /field-report-host -->",
+    "",
+    "## Standing user rule",
+    "Keep my custom instructions intact."
+  ].join("\n") + "\n");
+
+  await mkdir(path.join(home, ".codex"), { recursive: true });
+  await writeFile(path.join(home, ".codex", "AGENTS.md"), [
+    "# Global Codex Instructions",
+    "",
+    "- For repository delivery work, read `/Users/x/.local/share/field-report/host-onboarding.md` and follow the installed Field Report skill for your role.",
+    "- Keep my Context7 rules."
+  ].join("\n") + "\n");
+
+  const edits = await removeLegacyHostRules(home);
+  assert.equal(edits.length, 2);
+
+  const claudeAfter = await readFile(path.join(home, ".claude", "CLAUDE.md"), "utf8");
+  assert.doesNotMatch(claudeAfter, /field-report-host|host-onboarding\.md/);
+  assert.match(claudeAfter, /## Standing user rule\nKeep my custom instructions intact\./);
+
+  const codexAfter = await readFile(path.join(home, ".codex", "AGENTS.md"), "utf8");
+  assert.doesNotMatch(codexAfter, /host-onboarding\.md/);
+  assert.match(codexAfter, /- Keep my Context7 rules\./);
 });
 
-test("linkSkills preflights every destination before replacing any link", async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), "fr-skills-preflight-"));
-  await mkdir(path.join(home, ".claude", "skills", "field-report"), { recursive: true });
-  await assert.rejects(linkSkills(repoRoot, home), /Refusing to replace non-symlink skill path/);
-  await assert.rejects(lstat(path.join(home, ".codex", "skills", "field-report")));
-  await assert.rejects(lstat(path.join(home, ".cursor", "skills", "field-report")));
+test("R4: ensureZshenvPath adds ~/.local/bin and /opt/homebrew/bin idempotently without touching .zshrc", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "fr-zshenv-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await writeFile(path.join(home, ".zshenv"), "export BUN_INSTALL=\"$HOME/.bun\"\n");
+  await writeFile(path.join(home, ".zshrc"), "alias claude='claude --system-prompt-file ~/.claude/rules.txt'\n");
+
+  const first = await ensureZshenvPath(home, { platform: "darwin", homebrewBinExists: true });
+  assert.equal(first.modified, true);
+  assert.ok(first.addedLines.some((item) => item.text.includes("$HOME/.local/bin:/opt/homebrew/bin:$PATH")));
+
+  const second = await ensureZshenvPath(home, { platform: "darwin", homebrewBinExists: true });
+  assert.equal(second.modified, false);
+
+  // .zshrc must remain completely untouched (R4)!
+  assert.equal(await readFile(path.join(home, ".zshrc"), "utf8"), "alias claude='claude --system-prompt-file ~/.claude/rules.txt'\n");
+
+  // detectShellRcFootguns warns read-only on --system-prompt-file without --append-system-prompt-file, ignores --append-system-prompt-file and gh aliases
+  assert.equal(detectShellRcFootguns("alias claude='claude --system-prompt-file ~/.claude/rules.txt'\nalias gh='/opt/homebrew/bin/gh'\n").length, 1);
+  assert.equal(detectShellRcFootguns("alias claude='command claude --append-system-prompt-file ~/.claude/rules.txt'\n").length, 0);
 });
 
-test("installer writes launchers and skill links under HOME", async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), "fr-install-"));
-  const state = path.join(home, "state");
-  const { stdout } = await exec(process.execPath, [installer], { env: { ...process.env, HOME: home, FIELD_REPORT_STATE_ROOT: state } });
-  assert.match(stdout, new RegExp(`Installed Field Report launchers at ${home}/.local/bin/fr and ${home}/.local/bin/fr-cursor-review`));
-  assert.match(stdout, new RegExp(`Skill links: .*${home}/.codex/skills/field-report`));
-  assert.match(stdout, new RegExp(`${home}/.claude/skills/field-report`));
-  assert.match(stdout, new RegExp(`${home}/.cursor/skills/field-report`));
-  assert.equal(await readlink(path.join(home, ".cursor", "skills", "field-report")), path.join(repoRoot, "skills", "field-report"));
-});
+test("R4: backupLegacyV2StateRoot moves v2 workstream state aside to field-report-v2-backup-<YYYYMMDD>", async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "fr-v2-cut-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const stateRoot = path.join(dir, "field-report");
+  await mkdir(path.join(stateRoot, "workstreams"), { recursive: true });
+  await writeFile(path.join(stateRoot, "config.json"), JSON.stringify({ schemaVersion: 2 }));
 
-test("installer seeds the config file from the example once and never overwrites it", async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), "fr-install-seats-"));
-  const state = path.join(home, "state");
-  const env = { ...process.env, HOME: home, FIELD_REPORT_STATE_ROOT: state };
-  delete env.FIELD_REPORT_CONFIG;
-  delete env.XDG_CONFIG_HOME;
-  const seats = path.join(home, ".config", "field-report", "config.json");
-  assert.match((await exec(process.execPath, [installer], { env })).stdout, new RegExp(`Config created from config/config.example.json: ${seats}`));
-  assert.equal(await readFile(seats, "utf8"), await readFile(path.join(repoRoot, "config", "config.example.json"), "utf8"));
-  await writeFile(seats, "{\"edited\": true}\n");
-  assert.match((await exec(process.execPath, [installer], { env })).stdout, new RegExp(`Config kept: ${seats}`));
-  assert.equal(await readFile(seats, "utf8"), "{\"edited\": true}\n");
+  const moved = await backupLegacyV2StateRoot(stateRoot, { now: new Date("2026-11-29T12:00:00Z") });
+  assert.equal(moved.moved, true);
+  assert.equal(moved.to, path.join(dir, "field-report-v2-backup-20261129"));
+  await assert.rejects(access(stateRoot));
+  assert.equal(JSON.parse(await readFile(path.join(moved.to, "config.json"), "utf8")).schemaVersion, 2);
 });

@@ -31,4 +31,4 @@ Without `--model`, each launcher uses the first seated model that the config fil
 
 If that command fails, report the failure. Do not treat a missing binary, a failed login, or a disconnected worker as a reason to substitute Cursor-hosted models. Use ordinary `claude`, never `claude-aws`.
 
-Bind the provider-run ID or last-message path with `fr review bind` before `fr review record`.
+Record the raw reviewer output against the minted brief with `fr mrr --record <file> --brief-id <uuid>` (or `fr crr --record <file> --brief-id <uuid>`).

@@ -1,0 +1,7 @@
+{
+  "name": "field-report",
+  "displayName": "Field Report",
+  "description": "Branch-keyed CRR, three-seat pre-PR MRR (correctness, design, intent), BRR, TRR, and calm PR review-thread checks.",
+  "version": "0.3.0",
+  "repository": "https://github.com/haridigresses/field-report"
+}

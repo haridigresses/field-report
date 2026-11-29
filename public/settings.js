@@ -1,5 +1,4 @@
 const seatsEl = document.querySelector("#seats");
-// Tabs: #models (default) and #projects.
 function showTab() {
   const active = location.hash === "#projects" ? "projects" : "models";
   for (const tab of document.querySelectorAll(".tab")) tab.hidden = tab.id !== `tab-${active}`;
@@ -11,25 +10,29 @@ showTab();
 const statusEl = document.querySelector("#status");
 const sourceEl = document.querySelector("#source");
 let roles = [];
+let optionalRoles = ["crr"];
 let purposes = {};
 let launchers = [];
 let seats = {};
+let preservedOptionalSeats = {};
 
 const escape = (value = "") => String(value).replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
-
 function status(text, kind = "") { statusEl.textContent = text; statusEl.className = kind; }
 
 function load(data) {
   roles = data.roles || roles;
+  optionalRoles = data.optionalRoles || optionalRoles;
   purposes = data.purposes || purposes;
   launchers = data.launchers || launchers;
   const raw = data.raw || { seats: {} };
+  preservedOptionalSeats = Object.fromEntries(
+    Object.entries(raw.seats || {}).filter(([role]) => optionalRoles.includes(role))
+  );
   seats = Object.fromEntries(roles.map((role) => [role, (Array.isArray(raw.seats?.[role]?.models) ? raw.seats[role].models : []).filter((model) => model && typeof model === "object").map((model) => ({ id: model.id || "", launch: model.launch || launchers[0], cliModel: model.cliModel || "" }))]));
   sourceEl.textContent = data.exists ? `Editing ${data.path}` : `No config at ${data.path} yet. These are the shipped defaults; Save creates the file.`;
   render();
   if (data.error) status(`The file on disk has a problem: ${data.error}`, "warn");
 }
-
 
 function render() {
   seatsEl.innerHTML = roles.map((role) => `
@@ -59,11 +62,8 @@ seatsEl.addEventListener("input", (event) => {
   if (!row || !event.target.dataset.field) return;
   const model = seats[row.dataset.role][Number(row.dataset.index)];
   model[event.target.dataset.field] = event.target.value;
-  // Suggestions follow the launch; picking a suggested id fills its CLI model.
-  // CLI model names belong to one launcher; a new launcher starts from the id.
   if (event.target.dataset.field === "launch") { model.cliModel = ""; return render(); }
   if (event.target.dataset.field === "id") {
-    // Fill the CLI model from a suggestion, and drop one filled for an earlier id.
     const known = suggestions[model.launch] || [];
     const match = known.find((item) => item.id === model.id && item.cliModel);
     const wasSuggested = known.some((item) => item.cliModel === model.cliModel);
@@ -78,13 +78,13 @@ async function loadSuggestions() {
   const response = await fetch("/api/models");
   const data = await response.json();
   if (!response.ok) return;
-  suggestions = data.byLaunch;
+  suggestions = data.byLaunch || {};
   for (const [launch, models] of Object.entries(suggestions)) {
-    const ids = [...new Set(models.map((model) => model.id))];
-    document.querySelector(`#ids-${launch}`).innerHTML = ids.map((id) => `<option value="${escape(id)}">`).join("");
-    document.querySelector(`#cli-${launch}`).innerHTML = [...new Set(models.map((model) => model.cliModel).filter(Boolean))].map((id) => `<option value="${escape(id)}">`).join("");
+    const idsEl = document.querySelector(`#ids-${launch}`);
+    const cliEl = document.querySelector(`#cli-${launch}`);
+    if (idsEl) idsEl.innerHTML = [...new Set(models.map((model) => model.id))].map((id) => `<option value="${escape(id)}">`).join("");
+    if (cliEl) cliEl.innerHTML = [...new Set(models.map((model) => model.cliModel).filter(Boolean))].map((id) => `<option value="${escape(id)}">`).join("");
   }
-  if (data.cursorError) sourceEl.textContent += ` Cursor model suggestions unavailable: ${data.cursorError}.`;
 }
 
 seatsEl.addEventListener("click", (event) => {
@@ -101,7 +101,7 @@ seatsEl.addEventListener("click", (event) => {
 });
 
 function draft() {
-  const raw = { schemaVersion: 1, seats: {} };
+  const raw = { schemaVersion: 1, seats: { ...preservedOptionalSeats } };
   for (const role of roles) {
     raw.seats[role] = { models: seats[role].map((model) => {
       const entry = { id: model.id.trim(), launch: model.launch };
@@ -118,7 +118,7 @@ async function save() {
   const data = await response.json();
   if (!response.ok) { status(`Not saved: ${data.error}`, "warn"); return statusEl.scrollIntoView({ block: "nearest" }); }
   load({ ...data, roles, purposes, launchers });
-  status("Saved. New review briefs use these models; recorded reviews keep theirs.", "good");
+  status("Saved. New reviews use these models; recorded reviews keep theirs.", "good");
   statusEl.scrollIntoView({ block: "nearest" });
 }
 for (const button of document.querySelectorAll(".save")) button.addEventListener("click", save);
@@ -127,14 +127,12 @@ const response = await fetch("/api/config");
 const data = await response.json();
 if (!response.ok) status(data.error, "warn"); else load(data);
 
-// Projects
 const projectsEl = document.querySelector("#project-list");
 const projectStatusEl = document.querySelector("#project-status");
 let projects = [];
 let todoServices = [];
 let planServices = [];
 const SERVICE_LABELS = { github: "GitHub Issues", linear: "Linear", notion: "Notion", ref: "Ref", repo: "Repository (docs/plans/)" };
-// Each service's location is free text; the placeholder says what it means there.
 const TODO_PLACEHOLDERS = { github: "owner/repo, label (blank: this project's repo)", linear: "team and label, e.g. ENG, agent-todo", notion: "database or page", ref: "parent ref" };
 const PLAN_PLACEHOLDERS = { linear: "team or project", notion: "page or database", ref: "parent ref" };
 const serviceSelect = (field, services, current) => `<select data-field="${field}">${services.map((service) => `<option value="${escape(service)}" ${service === current ? "selected" : ""}>${escape(SERVICE_LABELS[service] || service)}</option>`).join("")}</select>`;
@@ -148,7 +146,7 @@ function renderProjects() {
       <div class="project-head">
         <strong>${escape(project.id)}</strong>
         <small class="${project.repoExists ? "quiet" : "warn"}">${escape(project.repoPath)}${project.repoExists ? "" : " — folder not found"}</small>
-        <small class="quiet">${project.workstreams} workstream${project.workstreams === 1 ? "" : "s"}</small>
+        <small class="quiet">${project.branches || 0} reviewed branch${project.branches === 1 ? "" : "es"}</small>
       </div>
       <div class="project-fields">
         <label>GitHub repo <input data-field="githubRepo" value="${escape(project.githubRepo || "")}" placeholder="owner/name"></label>
@@ -167,7 +165,6 @@ function renderProjects() {
 projectsEl.addEventListener("change", (event) => {
   const card = event.target.closest(".project");
   const field = event.target.dataset.field;
-  // A new service means a new location; a repository plan has none.
   if (field === "todoService") {
     const input = card.querySelector('[data-field="todoReference"]');
     input.value = "";
@@ -199,9 +196,9 @@ projectsEl.addEventListener("click", async (event) => {
   const project = projects.find((item) => item.id === card.dataset.id);
   const value = (field) => card.querySelector(`[data-field="${field}"]`).value.trim();
   if (action === "remove-project") {
-    const extra = project.workstreams ? ` and its ${project.workstreams} workstream${project.workstreams === 1 ? "" : "s"} with their review records` : "";
+    const extra = project.branches ? ` and its ${project.branches} reviewed branch record(s)` : "";
     if (!confirm(`Remove ${project.id}${extra}? This cannot be undone.`)) return;
-    return projectRequest("/api/projects/remove", { id: project.id, withWorkstreams: true, expectedWorkstreams: project.workstreams }, `Removed ${project.id}.`);
+    return projectRequest("/api/projects/remove", { id: project.id, withReviews: true, expectedBranches: project.branches }, `Removed ${project.id}.`);
   }
   const destination = (service, reference) => (value(reference) ? { service: value(service), reference: value(reference) } : { service: value(service), clearReference: true });
   return projectRequest("/api/projects/update", { id: project.id, githubRepo: value("githubRepo"), baseBranch: value("baseBranch"), todos: destination("todoService", "todoReference"), plans: destination("planService", "planReference") }, `Saved ${project.id}.`);

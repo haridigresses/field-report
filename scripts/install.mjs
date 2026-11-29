@@ -3,15 +3,20 @@ import { chmod, copyFile, constants, mkdir, rename, writeFile } from "node:fs/pr
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createStore } from "../src/store.mjs";
-import { linkSkills } from "../src/install.mjs";
+import { installHostHooks } from "../src/host-hooks.mjs";
+import { backupLegacyV2StateRoot, ensureZshenvPath, linkSkills, removeLegacyHostRules } from "../src/install.mjs";
+import { quote } from "../src/machines.mjs";
 import { configPath } from "../src/seats.mjs";
+import { createStore, defaultStateRoot } from "../src/store.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const home = os.homedir();
+const home = process.env.FIELD_REPORT_HOME || os.homedir();
 const binDir = path.join(home, ".local", "bin");
-const bin = path.join(binDir, "fr");
-const cursorReview = path.join(binDir, "fr-cursor-review");
+const launchers = [
+  ["fr", "fr.mjs"],
+  ["fr-cursor-review", "fr-cursor-review.mjs"],
+  ["fr-devin-review", "fr-devin-review.mjs"]
+];
 
 async function replace(file, writer) {
   await mkdir(path.dirname(file), { recursive: true });
@@ -20,14 +25,55 @@ async function replace(file, writer) {
   await rename(temporary, file);
 }
 
-await replace(bin, (temporary) => writeFile(temporary, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "bin", "fr.mjs"))} "$@"\n`, { mode: 0o755 }));
-await replace(cursorReview, (temporary) => writeFile(temporary, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "bin", "fr-cursor-review.mjs"))} "$@"\n`, { mode: 0o755 }));
+for (const [name, script] of launchers) {
+  const target = path.join(binDir, name);
+  const source = path.join(root, "bin", script);
+  await chmod(source, 0o755).catch(() => {});
+  await replace(target, (temporary) => writeFile(temporary, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(source)} "$@"\n`, { mode: 0o755 }));
+}
+
+const frBin = path.join(binDir, "fr");
+const stateTarget = defaultStateRoot();
+const v2Backup = await backupLegacyV2StateRoot(stateTarget);
+const store = createStore(stateTarget);
+const state = await store.init();
 const skills = await linkSkills(root, home);
-await chmod(path.join(root, "bin", "fr.mjs"), 0o755);
-await chmod(path.join(root, "bin", "fr-cursor-review.mjs"), 0o755);
-const state = await createStore().init();
+const hooks = await installHostHooks({ frBin, repoRoot: root, home });
+const ruleCleanups = await removeLegacyHostRules(home);
+const zshenvRes = await ensureZshenvPath(home);
+
 const seats = configPath();
 let seatsNote = `Config kept: ${seats}`;
-try { await mkdir(path.dirname(seats), { recursive: true }); await copyFile(path.join(root, "config", "config.example.json"), seats, constants.COPYFILE_EXCL); seatsNote = `Config created from config/config.example.json: ${seats} (edit it to choose models)`; }
-catch (error) { if (error.code !== "EEXIST") throw error; }
-process.stdout.write(`Installed Field Report launchers at ${bin} and ${cursorReview}\nSkill links: ${skills.join(", ")}\nCanonical state: ${state}\n${seatsNote}\nRepository hooks are explicit: fr hook install <project-id>\nMy Machines: start a worker for the target checkout with Cursor's agent CLI\nNext: fr doctor\n`);
+try {
+  await mkdir(path.dirname(seats), { recursive: true });
+  await copyFile(path.join(root, "config", "config.example.json"), seats, constants.COPYFILE_EXCL);
+  seatsNote = `Config created from config/config.example.json: ${seats} (edit it to choose models)`;
+} catch (error) {
+  if (error.code !== "EEXIST") throw error;
+}
+
+const notices = [
+  `Installed launchers in ${binDir}: ${launchers.map(([name]) => name).join(", ")}`
+];
+if (v2Backup.moved) {
+  notices.push(`NOTICE: Moved legacy v2 workstream state aside: ${v2Backup.from} -> ${v2Backup.to}`);
+}
+if (zshenvRes.modified) {
+  for (const item of zshenvRes.addedLines) {
+    notices.push(`MODIFIED ${zshenvRes.file}:${item.lineNumber}: ${item.text}`);
+  }
+}
+for (const cleanup of ruleCleanups) {
+  for (const snippet of cleanup.lines) {
+    notices.push(`MODIFIED ${cleanup.file} (${cleanup.action}): ${snippet.replace(/\s+/g, " ").slice(0, 180)}`);
+  }
+}
+notices.push(
+  `Host hooks configured (5 hosts): ${hooks.modified.join(", ")}`,
+  `Skill links (${skills.length}): ${skills.join(", ")}`,
+  `Canonical state: ${state}`,
+  seatsNote,
+  "Next: fr doctor"
+);
+
+process.stdout.write(`${notices.join("\n")}\n`);
