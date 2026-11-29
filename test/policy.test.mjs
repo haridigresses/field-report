@@ -208,13 +208,15 @@ test("R1 & R10: botsReasons has no draft ceremony, blocks empty check rollups, a
       baseRefName: "main",
       statusCheckRollup: [{ conclusion: "SUCCESS" }],
       reviewThreads: [
-        { resolved: false, path: "src/a.mjs", line: 10, author: "codex-bot[bot]", openerType: "Bot", viewerRepliedLast: false, body: "Check null" },
-        { resolved: false, path: "src/b.mjs", line: 20, author: "alice", openerType: "User", viewerRepliedLast: true, body: "Why this shape?" }
+        { resolved: false, path: "src/a.mjs", line: 10, author: "codex-bot[bot]", openerType: "Bot", botOnly: true, hasHumanComment: false, viewerRepliedLast: false, body: "Check null" },
+        { resolved: false, path: "src/c.mjs", line: 30, author: "coderabbitai[bot]", openerType: "Bot", botOnly: false, hasHumanComment: true, viewerRepliedLast: false, body: "Bot note with human follow-up" },
+        { resolved: false, path: "src/b.mjs", line: 20, author: "alice", openerType: "User", botOnly: false, hasHumanComment: true, viewerRepliedLast: true, body: "Why this shape?" }
       ]
     },
     target: mrrTarget
   });
-  assert.equal(threadReasons.length, 2);
-  assert.match(threadReasons[0], /1 unresolved bot thread/);
-  assert.match(threadReasons[1], /1 human thread awaiting human resolution \(already replied — do NOT comment again\)/);
+  assert.equal(threadReasons.length, 3);
+  assert.match(threadReasons[0], /1 unresolved bot thread \(fix in code and resolve silently/);
+  assert.match(threadReasons[1], /1 unresolved human thread \(fix or reply once concisely, then leave for the reviewer to resolve\): src\/c\.mjs:30/);
+  assert.match(threadReasons[2], /1 human thread awaiting human resolution \(already replied — do NOT comment again\)/);
 });

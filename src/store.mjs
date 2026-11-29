@@ -41,12 +41,12 @@ async function readJson(file, fallback = undefined) {
   catch (error) { if (error.code === "ENOENT" && fallback !== undefined) return fallback; throw error; }
 }
 
-  async function writeJson(file, value) {
-    await mkdir(path.dirname(file), { recursive: true });
-    const temporary = `${file}.${process.pid}.${randomUUID()}.next`;
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-    await rename(temporary, file);
-  }
+async function writeJson(file, value) {
+  await mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}.${randomUUID()}.next`;
+  await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  await rename(temporary, file);
+}
 
 const SERVICE_NAMES = { github: "GitHub", linear: "Linear", notion: "Notion", ref: "Ref" };
 export const TODO_SERVICES = ["github", "linear", "notion", "ref"];
@@ -191,8 +191,9 @@ export function createStore(root = defaultStateRoot()) {
       const repoPath = value.repoPath == null ? previous.repoPath : path.resolve(requiredString(value.repoPath, "Repository path", 1000));
       const commonDir = (await gitCommonDir(repoPath)) || (repoPath === previous.repoPath ? previous.commonDir : null);
       await assertUniqueRepo(repoPath, commonDir, pid);
+      const { commonDir: _priorCommonDir, ...previousWithoutCommonDir } = previous;
       const project = {
-        ...previous,
+        ...previousWithoutCommonDir,
         schemaVersion: 3,
         revision: (previous.revision || 0) + 1,
         label: value.label == null ? previous.label : requiredString(value.label, "Project label", 160),

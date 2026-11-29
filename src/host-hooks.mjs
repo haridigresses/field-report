@@ -1,4 +1,4 @@
-import { access, appendFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, appendFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { detectInstalledHosts, HOST_SPECS } from "./install.mjs";
@@ -48,6 +48,9 @@ export async function handleHostHook(event, rawStdin, { store, cwd = process.cwd
   );
 
   try {
+    if (env?.FR_REVIEWER_SUBPROCESS === "1") {
+      return emptyHookOutput({ isCursorPrompt: isCursor && event === "prompt-submit" });
+    }
     if (event === "prompt-submit") {
       await capturePromptFromHook(rawStdin, { store, cwd: payload.cwd || null, env }).catch(() => {});
       return emptyHookOutput({ isCursorPrompt: isCursor });
@@ -128,9 +131,11 @@ export async function handleHostHook(event, rawStdin, { store, cwd = process.cwd
 
 async function writeJsonAtomic(file, data, { mode } = {}) {
   await mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.next`;
+  let target = file;
+  try { target = await realpath(file); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  const temp = `${target}.${process.pid}.next`;
   await writeFile(temp, `${JSON.stringify(data, null, 2)}\n`, mode ? { mode } : undefined);
-  await rename(temp, file);
+  await rename(temp, target);
 }
 
 function isOurHookGroup(group) {

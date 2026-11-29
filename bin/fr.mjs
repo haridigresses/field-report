@@ -47,7 +47,7 @@ import {
   pullRequest,
   readMergeRules
 } from "../src/repository.mjs";
-import { buildReviewPrompt, crrModelCandidates, executeRoleReview, seatModelCandidates } from "../src/runner.mjs";
+import { buildReviewPrompt, crrModelCandidates, executeRoleReview, inspectCommandFor, seatModelCandidates } from "../src/runner.mjs";
 import { configSource, normalizeId, seatConfig, seatFor } from "../src/seats.mjs";
 import { startServer } from "../src/server.mjs";
 import { createStore, defaultStateRoot, describePlans, describeTodos, destinationTarget, plansFor, todosFor } from "../src/store.mjs";
@@ -147,23 +147,51 @@ async function evaluateBranchMrr(project, target) {
   return { reviews, dispositions, decisions, ancestors, gate };
 }
 
-function printGateSummary(project, target, gate, extraReasons = []) {
+const REVIEW_EXECUTION = Object.freeze({ conversationInheritance: "none", mcp: "none" });
+
+function briefMetadata(seated, target, inventory) {
+  const launch = seated.role === CRR_ROLE
+    ? `Launch a fresh ${seated.model} subagent with conversationInheritance=none and no MCP servers. Prefer a local model; use cloud only if local cannot produce an envelope. Do not pass the owner conversation.`
+    : `Launch a fresh native ${seated.model} subagent with conversationInheritance=none and no MCP servers; do not pass the owner conversation.`;
+  return {
+    execution: { ...REVIEW_EXECUTION, intended: seated.intended, model: seated.model, route: "native", launch },
+    inspection: {
+      command: inspectCommandFor(target),
+      files: inventory.files,
+      additions: inventory.additions,
+      deletions: inventory.deletions
+    }
+  };
+}
+
+function evidenceLines(gate, currentHead = null) {
+  const rows = [];
+  for (const role of REVIEW_ROLES) {
+    const review = gate.lanes?.[role];
+    if (!review) continue;
+    rows.push(`${formatScoreRow(review, currentHead)} by ${review.reviewerId}`);
+    if (review.necessity) {
+      rows.push(`    Signals: necessity ${review.necessity} · scope drift ${review.scopeDrift} · contract integrity ${review.contractIntegrity} · evidence quality ${review.evidenceQuality}`);
+      rows.push(`    Simpler path: ${review.simplerPath}`);
+    }
+    rows.push(`    Summary: ${review.summary}`);
+  }
+  return rows;
+}
+
+function printGateSummary(project, target, gate, extraReasons = [], { openNotice = false } = {}) {
   const reasons = [...gate.reasons, ...extraReasons];
   const ready = reasons.length === 0;
   const header = ready ? readyLabel(gate) : "BLOCKED";
   const lines = [`${project.id}/${target.branch} @ ${target.head.slice(0, 12)}: ${header}`];
+  if (openNotice) lines.push("Field Report does not open the pull request.");
   for (const reason of reasons) lines.push(`- ${reason}`);
   for (const note of gate.notes || []) lines.push(`- ${note}`);
   if (gate.questions?.length) {
     lines.push("Questions for the user (ask the user before acting on unsettled product choices; quote their verbatim answer with 'fr decide'):");
     for (const item of gate.questions) lines.push(`  ? [${item.role}] ${item.question}`);
   }
-  for (const role of REVIEW_ROLES) {
-    const review = gate.lanes?.[role];
-    if (!review) continue;
-    lines.push(formatScoreRow(review, target.head));
-    lines.push(`    Summary: ${review.summary}`);
-  }
+  lines.push(...evidenceLines(gate, target.head));
   return { ready, text: lines.join("\n") };
 }
 
@@ -240,7 +268,7 @@ async function main() {
       }
       for (const cleanup of ruleCleanups) {
         for (const snippet of cleanup.lines) {
-          lines.push(`MODIFIED ${cleanup.file} (${cleanup.action}): ${snippet.replace(/\s+/g, " ").slice(0, 180)}`);
+          lines.push(`MODIFIED ${cleanup.file} (${cleanup.action}): ${snippet.replace(/\s+/g, " ")}`);
         }
       }
       for (const staleFile of removedOnboarding) {
@@ -407,7 +435,7 @@ async function main() {
         route: "native"
       });
       const prompt = buildReviewPrompt({ brief, target, inventory, mergeRules, decisions });
-      console.log(JSON.stringify({ brief, prompt }, null, 2));
+      console.log(JSON.stringify({ brief, ...briefMetadata(seated, target, inventory), prompt }, null, 2));
       return;
     }
 
@@ -536,7 +564,7 @@ async function main() {
         userContract: intentCtx.userContract,
         builderRationale: intentCtx.builderRationale
       });
-      console.log(JSON.stringify({ brief, prompt }, null, 2));
+      console.log(JSON.stringify({ brief, ...briefMetadata(seated, target, inventory), prompt }, null, 2));
       return;
     }
 
@@ -699,7 +727,7 @@ async function main() {
     const state = await checkout(process.cwd());
     const target = await mrrTarget(project, process.cwd());
     const { gate } = await evaluateBranchMrr(project, target);
-    const summary = printGateSummary(project, target, gate, openReasons({ checkout: state, target }));
+    const summary = printGateSummary(project, target, gate, openReasons({ checkout: state, target }), { openNotice: true });
     console.log(summary.text);
     if (!summary.ready) process.exitCode = 1;
     return;
@@ -722,10 +750,14 @@ async function main() {
     const allReasons = [...gate.reasons, ...ciReasons];
     const ready = allReasons.length === 0;
     const prLine = pr ? `PR #${pr.number}: ${pr.isDraft ? "draft" : "ready"}` : githubError ? `GitHub lookup failed: ${githubError}` : "No pull request";
-    console.log(`${project.id}/${target.branch} bots gate @ ${target.head.slice(0, 12)}: ${ready ? readyLabel(gate) : "BLOCKED"}`);
-    console.log(prLine);
-    for (const reason of allReasons) console.log(`- ${reason}`);
-    for (const note of gate.notes || []) console.log(`- ${note}`);
+    const lines = [
+      `${project.id}/${target.branch} bots gate @ ${target.head.slice(0, 12)}: ${ready ? readyLabel(gate) : "BLOCKED"}`,
+      prLine,
+      ...allReasons.map((reason) => `- ${reason}`),
+      ...(gate.notes || []).map((note) => `- ${note}`),
+      ...evidenceLines(gate, target.head)
+    ];
+    console.log(lines.join("\n"));
     if (!ready) process.exitCode = 1;
     return;
   }

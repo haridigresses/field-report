@@ -1,10 +1,9 @@
 import { execFile } from "node:child_process";
-import { access, constants, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { access, constants, copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { gitCommonDir } from "./repository.mjs";
-import { normalizePlans, normalizeTodos } from "./store.mjs";
 
 const exec = promisify(execFile);
 
@@ -23,7 +22,13 @@ export const HOST_SPECS = [
   { id: "claude", binary: "claude", rootDir: (home) => path.join(home, ".claude"), skillsDir: (home) => path.join(home, ".claude", "skills") },
   { id: "cursor", binary: "cursor-agent", rootDir: (home) => path.join(home, ".cursor"), skillsDir: (home) => path.join(home, ".cursor", "skills") },
   { id: "devin", binary: "devin", rootDir: (home) => path.join(home, ".config", "devin"), skillsDir: (home) => path.join(home, ".config", "devin", "skills") },
-  { id: "agy", binary: "agy", rootDir: (home) => path.join(home, ".gemini"), skillsDir: (home) => path.join(home, ".gemini", "config", "plugins", "field-report", "skills") }
+  {
+    id: "agy",
+    binary: "agy",
+    rootDir: (home) => path.join(home, ".gemini", "config"),
+    altRootDir: (home) => path.join(home, ".gemini", "antigravity"),
+    skillsDir: (home) => path.join(home, ".gemini", "config", "plugins", "field-report", "skills")
+  }
 ];
 
 export function skillHostDirs(home = os.homedir(), hosts = null) {
@@ -57,7 +62,8 @@ export async function detectInstalledHosts(home = os.homedir(), { env = null } =
 
   const installed = [];
   for (const spec of HOST_SPECS) {
-    const dirPresent = await access(spec.rootDir(home)).then(() => true, () => false);
+    const dirPresent = (await access(spec.rootDir(home)).then(() => true, () => false)) ||
+      (spec.altRootDir ? await access(spec.altRootDir(home)).then(() => true, () => false) : false);
     if (dirPresent || await executableInPath(spec.binary, searchPath)) {
       installed.push(spec.id);
     }
@@ -141,8 +147,11 @@ export function stripLegacyHostRuleBlock(existingText) {
     const end = endIdx + HOST_MARKER_END.length;
     removedSnippets.push(current.slice(start, end).trim());
     const before = current.slice(0, start);
-    const after = current.slice(end).replace(/^\r?\n/, "");
-    current = `${before}${after}`;
+    const after = current.slice(end);
+    // Remove only the newline(s) attached directly to the removed marker block,
+    // leaving all other user content and blank lines untouched (R3).
+    const trimmedAfter = before === "" ? after.replace(/^(?:\r?\n){1,2}/, "") : after.replace(/^\r?\n/, "");
+    current = `${before}${trimmedAfter}`;
   }
 
   LEGACY_ONBOARDING_LINE_RE.lastIndex = 0;
@@ -151,7 +160,6 @@ export function stripLegacyHostRuleBlock(existingText) {
     return "";
   });
 
-  current = current.replace(/\n{3,}/g, "\n\n").replace(/^\n+/, "");
   return { text: current, changed: removedSnippets.length > 0, removedSnippets };
 }
 
@@ -378,7 +386,7 @@ export async function backupLegacyV2StateRoot(stateRoot, { now = new Date() } = 
   const seenIds = new Set();
   const seenRepoPaths = new Map();
   const seenCommonDirs = new Map();
-  for (const { raw } of parsedEntries) {
+  for (const { file, raw } of parsedEntries) {
     const pid = String(raw.id).toLowerCase();
     if (seenIds.has(pid)) continue;
     const repoPath = path.resolve(String(raw.repoPath));
@@ -394,36 +402,15 @@ export async function backupLegacyV2StateRoot(stateRoot, { now = new Date() } = 
       continue;
     }
 
-    let todos;
-    let plans;
-    try { todos = normalizeTodos(raw.todos); } catch { todos = normalizeTodos(null); }
-    try { plans = normalizePlans(raw.plans); } catch { plans = normalizePlans(null); }
-
-    const migrated = {
-      schemaVersion: 3,
-      revision: (Number(raw.revision) || 0) + 1,
-      id: pid,
-      label: String(raw.label || pid).trim() || pid,
-      repoPath,
-      ...(commonDir ? { commonDir } : {}),
-      githubRepo: raw.githubRepo && String(raw.githubRepo).trim() ? String(raw.githubRepo).trim() : null,
-      baseBranch: raw.baseBranch && String(raw.baseBranch).trim() ? String(raw.baseBranch).trim() : "main",
-      todos,
-      plans,
-      updatedAt: new Date().toISOString()
-    };
-
+    // Copy the existing projects/*.json file directly without migration/rewriting (R4, L2).
     const destDir = path.join(resolved, "projects");
     await mkdir(destDir, { recursive: true });
-    const targetFile = path.join(destDir, `${pid}.json`);
-    const tempFile = `${targetFile}.${process.pid}.next`;
-    await writeFile(tempFile, `${JSON.stringify(migrated, null, 2)}\n`, { mode: 0o600 });
-    await rename(tempFile, targetFile);
+    await copyFile(path.join(candidate, "projects", file), path.join(destDir, file));
 
     seenIds.add(pid);
     seenRepoPaths.set(repoPath, pid);
     if (commonDir) seenCommonDirs.set(commonDir, pid);
-    copiedProjects.push(pid);
+    copiedProjects.push(raw.id);
   }
 
   return { moved: true, from: resolved, to: candidate, copiedProjects, skippedProjects };

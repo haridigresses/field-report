@@ -118,7 +118,8 @@ export async function doctor({
   // Determine which of the 5 hosts are installed/present on this machine (L3).
   const presentHosts = new Set();
   for (const spec of HOST_SPECS) {
-    const dirExists = await probe.exists(spec.rootDir(home));
+    const dirExists = (await probe.exists(spec.rootDir(home))) ||
+      (spec.altRootDir ? await probe.exists(spec.altRootDir(home)) : false);
     const binOk = dirExists ? true : (await probe.run(spec.binary, ["--version"])).code === 0;
     if (dirExists || binOk) presentHosts.add(spec.id);
   }

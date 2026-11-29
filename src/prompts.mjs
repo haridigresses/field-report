@@ -32,7 +32,7 @@ export function parseHookInput(rawText, env = process.env) {
   catch { payload = {}; }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) payload = {};
 
-  const isSubagent = Boolean(payload.agent_id || payload.agentId || payload.subagent_id);
+  const isSubagent = Boolean(payload.agent_id);
 
   const prompt = [payload.prompt, payload.user_prompt, payload.lastUserInput, payload.message, payload.text]
     .find((value) => typeof value === "string" && value.trim())?.trim() || null;
@@ -99,9 +99,10 @@ export async function readConfiguredProjects(stateRoot, { strict = false } = {})
 }
 
 export async function capturePromptFromHook(rawText, { store, cwd = null, env = process.env } = {}) {
+  if (env?.FR_REVIEWER_SUBPROCESS === "1") return { captured: false, reason: "reviewer-subprocess" };
   const parsed = parseHookInput(rawText, env);
-  // Ignore Codex/subagent prompt events (payload.agent_id present) so delegated
-  // subagent prompts are never recorded as verbatim user words.
+  // Ignore Codex subagent prompt events (payload.agent_id present) so delegated
+  // subagent prompts are never recorded as verbatim user words (R8).
   if (parsed.isSubagent) return { captured: false, reason: "subagent-prompt" };
   if (!parsed.prompt) return { captured: false, reason: "empty-prompt" };
 
@@ -128,11 +129,13 @@ export async function capturePromptFromHook(rawText, { store, cwd = null, env = 
   }
 
   const sid = parsed.sessionId || "default";
-  // Deduplicate consecutive identical (sessionId, prompt) steps (Antigravity's
-  // PreInvocation fires before every model step in a turn carrying `lastUserInput`).
-  const prior = await store.prompts(matched.id, sid);
-  if (prior.length && prior[prior.length - 1].prompt === parsed.prompt) {
-    return { captured: false, reason: "duplicate-prompt", project: matched.id, sessionId: sid };
+  // Deduplicate consecutive identical (conversationId, lastUserInput) steps ONLY on
+  // Antigravity PreInvocation (which fires before every model step in a turn, R8).
+  if (parsed.host === "agy") {
+    const prior = await store.prompts(matched.id, sid);
+    if (prior.length && prior[prior.length - 1].prompt === parsed.prompt) {
+      return { captured: false, reason: "duplicate-prompt", project: matched.id, sessionId: sid };
+    }
   }
 
   let gitState = { branch: "HEAD", head: null };
@@ -148,16 +151,6 @@ export async function capturePromptFromHook(rawText, { store, cwd = null, env = 
   return { captured: true, project: matched.id, sessionId: record.sessionId, record };
 }
 
-function cleanPrompt(text) {
-  return String(text || "")
-    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "")
-    .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/g, "")
-    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, "")
-    .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/g, "")
-    .replace(/<\/?USER_REQUEST>/g, "")
-    .trim();
-}
-
 function sliceUtf8(text, maxBytes) {
   if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
   const suffix = "… (truncated)";
@@ -170,7 +163,7 @@ function sliceUtf8(text, maxBytes) {
 
 export function formatCappedPrompts(entries, maxBytes = MAX_DIALOGUE_BYTES) {
   if (!entries.length) return "";
-  const blocks = entries.map((entry, index) => `[Prompt ${index + 1}${entry.ts ? ` · ${entry.ts}` : ""}]\n${cleanPrompt(entry.prompt)}`);
+  const blocks = entries.map((entry, index) => `[Prompt ${index + 1}${entry.ts ? ` · ${entry.ts}` : ""}]\n${String(entry.prompt || "")}`);
   const full = blocks.join("\n\n");
   if (Buffer.byteLength(full, "utf8") <= maxBytes) return full;
 
@@ -223,8 +216,7 @@ export async function buildUserContract({
 
   const sections = [];
   if (brr?.text) {
-    const sourceSuffix = brr.source ? `; ${brr.source}` : "";
-    sections.push(`### Plan document (--brr — context, not hook-verified user words${sourceSuffix})\n${brr.text.trim().slice(0, maxBytes)}`);
+    sections.push(`### Plan document (--brr — context, not hook-verified user words)\n${brr.text.trim().slice(0, maxBytes)}`);
   }
   if (selected.length) {
     const budget = Math.max(8_000, maxBytes - Buffer.byteLength(sections.join("\n\n"), "utf8"));

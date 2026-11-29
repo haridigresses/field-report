@@ -115,6 +115,9 @@ test("R1, R5, R6, R7, R9, R12, R14: full branch-keyed CRR + MRR + fr decide + fr
   const crrBriefOut = JSON.parse(await run(["crr", "--brief", "--model", "local-qwen-coder"]));
   assert.equal(crrBriefOut.brief.kind, "crr");
   assert.equal(crrBriefOut.brief.model, "local-qwen-coder");
+  assert.equal(crrBriefOut.execution.conversationInheritance, "none");
+  assert.equal(crrBriefOut.execution.mcp, "none");
+  assert.match(crrBriefOut.inspection.command, /^git diff --no-ext-diff --no-textconv /);
   assert.match(crrBriefOut.prompt, /Decisions recorded by the agent \(fr decide — agent-transcribed; verify against hook-captured user prompts when present\):/);
   assert.doesNotMatch(crrBriefOut.prompt, /USER CONTRACT/, "R13: CRR must never run buildUserContract");
 
@@ -143,7 +146,7 @@ test("R1, R5, R6, R7, R9, R12, R14: full branch-keyed CRR + MRR + fr decide + fr
   assert.doesNotMatch(cBrief.prompt, /USER CONTRACT/, "R13: correctness never gets USER CONTRACT");
   assert.doesNotMatch(dBrief.prompt, /USER CONTRACT/, "R13: design never gets USER CONTRACT");
   assert.match(iBrief.prompt, /## USER CONTRACT/, "R13: intent gets USER CONTRACT");
-  assert.match(iBrief.prompt, /Plan document \(--brr — context, not hook-verified user words; plan\.md\)/, "L5: explicit --brr context label");
+  assert.match(iBrief.prompt, /Plan document \(--brr — context, not hook-verified user words\)/, "L5: explicit --brr context label");
   assert.match(iBrief.prompt, /LIMITATION: NO HOOK-CAPTURED USER PROMPTS/, "R8: intent never throws when no session prompts exist");
 
   const cFile = path.join(root, "c.json");
@@ -169,6 +172,9 @@ test("R1, R5, R6, R7, R9, R12, R14: full branch-keyed CRR + MRR + fr decide + fr
   // R5: earlier CRR NO_GO does NOT block fr gate open!
   const gateOpenOut = await run(["gate", "open"]);
   assert.match(gateOpenOut, /READY on this HEAD/);
+  assert.match(gateOpenOut, /Field Report does not open the pull request\./);
+  assert.match(gateOpenOut, /by rev-1/);
+  assert.match(gateOpenOut, /Signals: necessity necessary/);
   assert.match(gateOpenOut, /Keep default port 4177\?/);
 
   // R12: fr project remove preserves stored records unless --with-reviews is passed

@@ -85,7 +85,7 @@ export async function runReview(argv, { env = process.env, spawnFn = spawn, cwd 
   }
   const directory = mkdtempSync(path.join(os.tmpdir(), "fr-devin-review-"));
   const config = path.join(directory, "config.json");
-  const cfg = reviewConfig(readUserConfig(userConfigPath(env)), flags.base, flags.head, {
+  const cfg = reviewConfig(readUserConfig(userConfigPath(env, home)), flags.base, flags.head, {
     treeSha: flags.tree || null
   });
   writeFileSync(config, `${JSON.stringify(cfg, null, 2)}\n`, { mode: 0o600 });

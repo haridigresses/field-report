@@ -63,6 +63,14 @@ test("R8: capturePromptFromHook ignores Codex subagent prompts (agent_id), dedup
   assert.equal(subagentRes.reason, "subagent-prompt");
   assert.equal((await store.prompts("app", "s1")).length, 0);
 
+  // Reviewer subprocesses spawned by fr mrr/fr crr never pollute the user prompt store
+  const revSubRes = await capturePromptFromHook(JSON.stringify({ session_id: "rev-1", cwd: repo, prompt: "Review diff" }), {
+    store,
+    env: { FR_REVIEWER_SUBPROCESS: "1" }
+  });
+  assert.equal(revSubRes.captured, false);
+  assert.equal(revSubRes.reason, "reviewer-subprocess");
+
   // Antigravity PreInvocation deduplicates consecutive identical (conversationId, lastUserInput)
   const agyStep1 = await capturePromptFromHook(JSON.stringify({ hookEventName: "PreInvocation", conversationId: "agy-1", workspacePaths: [wt], lastUserInput: "Build PR 1" }), { store });
   const agyStep2 = await capturePromptFromHook(JSON.stringify({ hookEventName: "PreInvocation", conversationId: "agy-1", workspacePaths: [wt], lastUserInput: "Build PR 1" }), { store });
@@ -70,6 +78,11 @@ test("R8: capturePromptFromHook ignores Codex subagent prompts (agent_id), dedup
   assert.equal(agyStep2.captured, false);
   assert.equal(agyStep2.reason, "duplicate-prompt");
   assert.equal((await store.prompts("app", "agy-1")).length, 1);
+
+  // Non-Antigravity hosts do NOT drop deliberate repeated identical user messages (R8)
+  await capturePromptFromHook(JSON.stringify({ session_id: "claude-dup", cwd: repo, prompt: "go ahead" }), { store });
+  await capturePromptFromHook(JSON.stringify({ session_id: "claude-dup", cwd: repo, prompt: "go ahead" }), { store });
+  assert.equal((await store.prompts("app", "claude-dup")).length, 2);
 
   // Session s1 prompts captured; session s2 isolated
   await capturePromptFromHook(JSON.stringify({ session_id: "s1", cwd: repo, prompt: "Build feature X" }), { store });
@@ -85,7 +98,7 @@ test("R8: capturePromptFromHook ignores Codex subagent prompts (agent_id), dedup
   assert.equal(contract.sessionId, "s1");
   assert.equal(contract.promptCount, 2);
   assert.equal(contract.hasBrr, true);
-  assert.match(contract.text, /Plan document \(--brr — context, not hook-verified user words; docs\/plans\/x\.md\)/);
+  assert.match(contract.text, /### Plan document \(--brr — context, not hook-verified user words\)\n/);
   assert.doesNotMatch(contract.text, /SIGNED-OFF BRR PLAN/);
   assert.match(contract.text, /one session may span multiple branches/);
   assert.match(contract.text, /Actually drop Y, keep X simple/);

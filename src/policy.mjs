@@ -275,10 +275,8 @@ export function evaluateMrrGate({ target, reviews, dispositions = [], ancestors 
     reasons.push("Review seats require distinct reviewer IDs");
   }
   const lanes = Object.fromEntries(REVIEW_ROLES.map((role) => [role, seats[role].review || null]));
-  const hasAnyMrrReview = (reviews || []).some(isMrrSeatReview);
   return {
     ready: reasons.length === 0,
-    hasAnyMrrReview,
     kind: "mrr",
     target,
     reasons,
@@ -328,9 +326,13 @@ export function botsReasons({ project, target, checkout, pr }) {
     return reasons;
   }
   const open = pr.reviewThreads.filter((thread) => !thread.resolved);
-  const botOpen = open.filter((thread) => thread.openerType === "Bot");
-  const humanAwaiting = open.filter((thread) => thread.openerType !== "Bot" && thread.viewerRepliedLast);
-  const humanNeedsAction = open.filter((thread) => thread.openerType !== "Bot" && !thread.viewerRepliedLast);
+  const isBotOnly = (thread) => (
+    thread.botOnly === true ||
+    (thread.botOnly === undefined && thread.openerType === "Bot" && !thread.hasHumanComment)
+  );
+  const botOpen = open.filter(isBotOnly);
+  const humanAwaiting = open.filter((thread) => !isBotOnly(thread) && thread.viewerRepliedLast);
+  const humanNeedsAction = open.filter((thread) => !isBotOnly(thread) && !thread.viewerRepliedLast);
 
   if (botOpen.length) {
     reasons.push(`${botOpen.length} unresolved bot thread${botOpen.length === 1 ? "" : "s"} (fix in code and resolve silently; post a short reply ONLY if declining): ${botOpen.map(threadLabel).join(" | ")}`);

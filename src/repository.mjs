@@ -15,35 +15,6 @@ export async function gitCommonDir(cwd = process.cwd()) {
   catch { return null; }
 }
 
-export function parseGitHubSlug(remoteUrl) {
-  const text = String(remoteUrl || "").trim().replace(/\/+$/, "").replace(/\.git$/i, "");
-  if (!text) return null;
-  const httpsMatch = text.match(/^https?:\/\/[^/]+\/([^/\s]+\/[^/\s]+)$/i);
-  if (httpsMatch) return httpsMatch[1];
-  const sshMatch = text.match(/^(?:ssh:\/\/[^/]+\/|[^@/\s]+@[^:/\s]+:)([^/\s]+\/[^/\s]+)$/i);
-  if (sshMatch) return sshMatch[1];
-  const hostSlugMatch = text.match(/^[A-Za-z0-9.-]+\.[A-Za-z]{2,}\/([^/\s]+\/[^/\s]+)$/);
-  if (hostSlugMatch) return hostSlugMatch[1];
-  const plainSlugMatch = text.match(/^([^/\s:]+\/[^/\s:]+)$/);
-  if (plainSlugMatch) return plainSlugMatch[1];
-  return null;
-}
-
-export async function gitRemoteSlugs(cwd = process.cwd()) {
-  try {
-    const out = await run("git", ["config", "--get-regexp", "^remote\\..*\\.url$"], cwd, 5_000);
-    const slugs = new Set();
-    for (const line of out.split("\n").filter(Boolean)) {
-      const url = line.replace(/^remote\.[^\s]+\.url\s+/, "");
-      const slug = parseGitHubSlug(url);
-      if (slug) slugs.add(slug.toLowerCase());
-    }
-    return slugs;
-  } catch {
-    return new Set();
-  }
-}
-
 export async function checkout(cwd = process.cwd()) {
   const [root, commonDir, branch, head, status] = await Promise.all([
     run("git", ["rev-parse", "--show-toplevel"], cwd),
@@ -92,20 +63,14 @@ export async function crrTarget(project, cwd = process.cwd()) {
   };
 }
 
-export async function mrrTarget(project, cwd = process.cwd(), explicitBranch = null, explicitHeadOid = null) {
+export async function mrrTarget(project, cwd = process.cwd()) {
   const state = await checkout(cwd);
   await assertProjectCheckout(project, state);
   const baseBranch = project.baseBranch || "main";
-  const branch = explicitBranch || state.branch;
+  const branch = state.branch;
   if (branch === "HEAD") throw new Error("MRR requires a named feature branch (checkout is in detached HEAD state)");
   if (branch === baseBranch) throw new Error(`MRR runs on a feature branch, not ${baseBranch}`);
-  let head = state.head;
-  if (explicitHeadOid) {
-    head = explicitHeadOid;
-  } else if (explicitBranch && explicitBranch !== state.branch) {
-    try { head = await run("git", ["rev-parse", `refs/heads/${branch}`], state.root); }
-    catch { head = await run("git", ["rev-parse", `refs/remotes/origin/${branch}`], state.root); }
-  }
+  const head = state.head;
   const base = `refs/remotes/origin/${baseBranch}`;
   const baseHead = await run("git", ["merge-base", base, head], state.root);
   if (baseHead === head) throw new Error(`MRR requires a non-empty branch diff from origin/${baseBranch}`);
@@ -143,13 +108,18 @@ export async function readMergeRules(repoRoot) {
 
 export async function pullRequest(project, selector, cwd = process.cwd(), { ghBin = "gh" } = {}) {
   if (!selector) throw new Error("Branch or pull request number is required");
-  const args = ["pr", "view", String(selector), "--json", "number,title,url,state,isDraft,headRefName,headRefOid,baseRefName,statusCheckRollup"];
+  const args = ["pr", "view", String(selector), "--json", "number,state,isDraft,headRefName,headRefOid,baseRefName,statusCheckRollup"];
   if (project.githubRepo) args.push("--repo", project.githubRepo);
   const pr = JSON.parse(await run(ghBin, args, cwd));
   return { ...pr, reviewThreads: await reviewThreads(project, pr.number, cwd, { ghBin }) };
 }
 
-const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!){viewer{login}repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){totalCount nodes{isResolved path line originalLine comments(first:1){totalCount nodes{author{__typename login}body}}lastComments:comments(last:1){nodes{author{__typename login}body}}}}}}}`;
+const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!){viewer{login}repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){totalCount nodes{isResolved path line originalLine comments(first:100){totalCount nodes{author{__typename login}body}}}}}}}`;
+
+function isBotAuthor(author) {
+  const login = author?.login || "";
+  return author?.__typename === "Bot" || /\[bot\]$/i.test(login);
+}
 
 export async function reviewThreads(project, number, cwd = process.cwd(), { ghBin = "gh" } = {}) {
   const slug = project.githubRepo || (await run(ghBin, ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], cwd)).trim();
@@ -159,11 +129,16 @@ export async function reviewThreads(project, number, cwd = process.cwd(), { ghBi
   const threads = data.data.repository.pullRequest.reviewThreads;
   if (threads.totalCount > threads.nodes.length) throw new Error(`PR #${number} has ${threads.totalCount} review threads; Field Report reads the first ${threads.nodes.length}`);
   return threads.nodes.map((thread) => {
-    const first = thread.comments?.nodes?.[0] || {};
-    const last = thread.lastComments?.nodes?.[0] || first;
-    const commentCount = thread.comments?.totalCount ?? (first.body ? 1 : 0);
+    const nodes = thread.comments?.nodes || [];
+    const first = nodes[0] || {};
+    const last = nodes[nodes.length - 1] || first;
+    const commentCount = thread.comments?.totalCount ?? nodes.length;
     const author = first.author?.login || "unknown";
-    const openerType = first.author?.__typename === "Bot" || /\[bot\]$/i.test(author) ? "Bot" : "User";
+    const openerType = isBotAuthor(first.author) ? "Bot" : "User";
+    // Any comment from a person (including a reply inside a bot-opened thread)
+    // makes the thread human-owned so it is never resolved silently (C3, 1c0de7a:docs/fr-workflow.md:65).
+    const hasHumanComment = commentCount > nodes.length || nodes.some((comment) => !isBotAuthor(comment.author));
+    const botOnly = nodes.length > 0 && !hasHumanComment;
     const lastAuthor = last.author?.login || author;
     return {
       resolved: Boolean(thread.isResolved),
@@ -171,9 +146,11 @@ export async function reviewThreads(project, number, cwd = process.cwd(), { ghBi
       line: thread.line ?? thread.originalLine ?? null,
       author,
       openerType,
+      hasHumanComment,
+      botOnly,
       commentCount,
       lastAuthor,
-      viewerRepliedLast: Boolean(viewer && commentCount > 1 && lastAuthor === viewer),
+      viewerRepliedLast: Boolean(viewer && commentCount > 1 && commentCount <= nodes.length && lastAuthor === viewer),
       body: first.body || ""
     };
   });

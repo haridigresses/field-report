@@ -82,7 +82,7 @@ if (zshenvRes.modified) {
 }
 for (const cleanup of ruleCleanups) {
   for (const snippet of cleanup.lines) {
-    notices.push(`MODIFIED ${cleanup.file} (${cleanup.action}): ${snippet.replace(/\s+/g, " ").slice(0, 180)}`);
+    notices.push(`MODIFIED ${cleanup.file} (${cleanup.action}): ${snippet.replace(/\s+/g, " ")}`);
   }
 }
 for (const staleFile of removedOnboarding) {

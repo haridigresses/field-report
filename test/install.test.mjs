@@ -198,14 +198,14 @@ test("R4, L2 & C2: backupLegacyV2StateRoot moves v2 state aside and copies exist
   assert.equal(JSON.parse(await readFile(path.join(moved.to, "config.json"), "utf8")).schemaVersion, 2);
 
   const alphaRestored = JSON.parse(await readFile(path.join(stateRoot, "projects", "alpha.json"), "utf8"));
-  assert.equal(alphaRestored.schemaVersion, 3);
   assert.equal(alphaRestored.repoPath, liveRepoA);
   await assert.rejects(access(path.join(stateRoot, "projects", "alpha-dup.json")));
   await assert.rejects(access(path.join(stateRoot, "projects", "gone.json")));
 
-  // Also verify detectInstalledHosts checks both directories and PATH binaries
+  // Also verify detectInstalledHosts checks both directories and PATH binaries, and ignores bare ~/.gemini without config/antigravity
   const hostHome = path.join(dir, "host-home");
   await mkdir(path.join(hostHome, ".claude"), { recursive: true });
+  await mkdir(path.join(hostHome, ".gemini"), { recursive: true });
   await mkdir(path.join(hostHome, ".local", "bin"), { recursive: true });
   await writeFile(path.join(hostHome, ".local", "bin", "codex"), "#!/bin/sh\n", { mode: 0o755 });
   assert.deepEqual((await detectInstalledHosts(hostHome)).sort(), ["claude", "codex"]);

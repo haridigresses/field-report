@@ -83,7 +83,7 @@ export function buildReviewPrompt({
 
 function defaultShellRunner(command, { cwd, env = process.env, timeoutMs = 15 * 60 * 1000 } = {}) {
   const fallbackBins = [path.join(os.homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"].join(path.delimiter);
-  const childEnv = { ...env, PATH: [env.PATH, fallbackBins].filter(Boolean).join(path.delimiter) };
+  const childEnv = { ...env, FR_REVIEWER_SUBPROCESS: "1", PATH: [env.PATH, fallbackBins].filter(Boolean).join(path.delimiter) };
   return new Promise((resolve) => {
     const child = spawn("sh", ["-c", command], { cwd, env: childEnv, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const stdout = [];
@@ -127,7 +127,7 @@ function defaultShellRunner(command, { cwd, env = process.env, timeoutMs = 15 * 
 
 const SPAWN_FAILURE_RE = /\b(?:ENOENT|EACCES)\b|(?:^|\n)\s*(?:zsh|sh|bash|env|node|fr-[a-z-]+):\s*(?:[^\n]*:\s*)?(?:command not found|no such file or directory|permission denied)\b/i;
 const STREAMED_REVIEW_ACTIVITY_RE = /"type"\s*:\s*"(?:assistant|tool_call|tool_use|tool_result)"|"item"\s*:\s*\{[^\n]*"type"\s*:\s*"(?:agent_message|command_execution|reasoning)"|"(?:verdict|reviewComplete)"\s*:/;
-const PRE_RUN_AUTH_OR_BILLING_RE = /\b(?:not logged in|not authenticated|authentication (?:failed|required|error)|unauthori[sz]ed|invalid api[-_ ]?key|missing api[-_ ]?key|api[-_ ]?key (?:is )?(?:missing|invalid|expired|required)|please (?:run )?(?:claude |codex |cursor-agent |agy |devin )?(?:auth )?login|sign in required|out of credits|insufficient[_ -]?quota|billing (?:hard limit|error|inactive)|payment required|credit balance is too low|unknown model|invalid model|model [^\n]{1,80} (?:not available|not supported|does not exist|access denied))\b/i;
+const PRE_RUN_AUTH_OR_BILLING_RE = /\b(?:not logged in|not authenticated|authentication (?:failed|required|error)|unauthori[sz]ed|invalid api[-_ ]?key|missing api[-_ ]?key|api[-_ ]?key (?:is )?(?:missing|invalid|expired|required)|please (?:run )?(?:claude |codex |cursor-agent |agy |devin )?(?:auth )?login|sign in required|out of credits|insufficient[_ -]?quota|billing (?:hard limit|error|inactive)|payment required|credit balance is too low)\b/i;
 
 // Strictly classifies genuine spawn/missing-binary failures or explicit pre-run
 // authentication/billing rejection before review execution — never mid-run
