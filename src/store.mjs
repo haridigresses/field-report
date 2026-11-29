@@ -117,18 +117,17 @@ export function createStore(root = defaultStateRoot()) {
     return value;
   }
 
-  async function readJsonl(file, { strict = true } = {}) {
+  async function readJsonl(file) {
     try {
       const text = await readFile(file, "utf8");
       return text
         .split("\n")
         .filter(Boolean)
-        .flatMap((line, index) => {
+        .map((line, index) => {
           try {
-            return [JSON.parse(line)];
+            return JSON.parse(line);
           } catch (error) {
-            if (strict) throw new Error(`Corrupt JSONL record at ${file}:${index + 1}: ${error.message}`);
-            return [];
+            throw new Error(`Corrupt JSONL record at ${file}:${index + 1}: ${error.message}`);
           }
         });
     } catch (error) {
@@ -369,12 +368,12 @@ export function createStore(root = defaultStateRoot()) {
   async function prompts(projectId, sessionId = null) {
     const pid = id(projectId, "Project ID");
     if (sessionId) {
-      return readJsonl(path.join(root, "prompts", pid, `${sessionKey(sessionId)}.jsonl`), { strict: false });
+      return readJsonl(path.join(root, "prompts", pid, `${sessionKey(sessionId)}.jsonl`));
     }
     let files;
     try { files = (await readdir(path.join(root, "prompts", pid))).filter((f) => f.endsWith(".jsonl")).sort(); }
     catch (error) { if (error.code === "ENOENT") return []; throw error; }
-    const all = (await Promise.all(files.map((file) => readJsonl(path.join(root, "prompts", pid, file), { strict: false })))).flat();
+    const all = (await Promise.all(files.map((file) => readJsonl(path.join(root, "prompts", pid, file))))).flat();
     return all.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
   }
 
@@ -385,7 +384,7 @@ export function createStore(root = defaultStateRoot()) {
     catch (error) { if (error.code === "ENOENT") return []; throw error; }
     const summaries = [];
     for (const file of files) {
-      const items = await readJsonl(path.join(root, "prompts", pid, file), { strict: false });
+      const items = await readJsonl(path.join(root, "prompts", pid, file));
       if (!items.length) continue;
       summaries.push({
         sessionId: decodeBranchKey(file.slice(0, -".jsonl".length)),

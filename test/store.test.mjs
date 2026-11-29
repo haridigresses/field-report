@@ -70,9 +70,12 @@ test("store manages projects, branch reviews, decisions, dispositions, briefs, a
   assert.deepEqual(removed, { project: "sample", branches: ["feat/x"], promptSessions: 0 });
   await assert.rejects(store.project("sample"), /Unknown project/);
 
-  // L6: project with captured prompts (and 0 reviewed branches) also requires --with-reviews
+  // L6: project with captured prompts (and 0 reviewed branches) also requires --with-reviews, and prompt JSONL fails closed on corruption
   await store.saveProject({ id: "prompts-only", label: "Prompts Only", repoPath: path.join(root, "subrepo") });
   await store.appendPrompt("prompts-only", { host: "claude", sessionId: "sess-1", prompt: "hello" });
+  await appendFile(path.join(root, "prompts", "prompts-only", "sess-1.jsonl"), "{corrupt prompt json\n");
+  await assert.rejects(store.prompts("prompts-only", "sess-1"), /Corrupt JSONL record/);
+  await assert.rejects(store.promptSessions("prompts-only"), /Corrupt JSONL record/);
   await assert.rejects(store.removeProject("prompts-only"), /has 1 captured prompt session.*Pass --with-reviews to confirm/);
   const removedPrompts = await store.removeProject("prompts-only", { withReviews: true });
   assert.deepEqual(removedPrompts, { project: "prompts-only", branches: [], promptSessions: 1 });

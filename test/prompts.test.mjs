@@ -137,9 +137,12 @@ test("R8: capturePromptFromHook ignores Codex subagent prompts (agent_id), dedup
   assert.equal(unknownSessionContract.promptCount, 0);
   assert.match(unknownSessionContract.text, /No hook-captured user prompts were found for session 'devin-no-prompts-yet'/);
 
-  // L5: detectRepoBrr and verifyBrrAtBaseHead are removed
+  // L5: detectRepoBrr and verifyBrrAtBaseHead are removed; readMergeRules returns null only on ENOENT and throws on I/O errors
   assert.equal("detectRepoBrr" in repositoryModule, false);
   assert.equal("verifyBrrAtBaseHead" in repositoryModule, false);
+  assert.equal(await repositoryModule.readMergeRules(other), null);
+  await mkdir(path.join(other, "merge-ready-review.md"));
+  await assert.rejects(repositoryModule.readMergeRules(other), (err) => err.code === "EISDIR");
 
   // strict: true propagates corrupt project JSON (F1 4be17e4)
   await writeFile(path.join(store.root, "projects", "broken.json"), "{bad");

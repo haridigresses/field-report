@@ -215,7 +215,9 @@ test("R9: executeRoleReview falls back ONLY on CLI start/auth failure — never 
     { code: 1, stdout: "", stderr: "Error: maximum output token limit exceeded" },
     { code: 1, stdout: "", stderr: "Error: file src/missing.mjs not found during Read tool" },
     { code: 1, stdout: "", stderr: "Error: experimental sandbox flag is disabled" },
-    { code: 1, stdout: "{\"type\":\"assistant\",\"message\":\"inspecting\"}\n", stderr: "Error: not authenticated" }
+    { code: 1, stdout: "{\"type\":\"assistant\",\"message\":\"inspecting\"}\n", stderr: "Error: not authenticated" },
+    { code: 127, stdout: "{\"type\":\"assistant\",\"message\":\"started review\"}\n", stderr: "zsh:1: command not found: helper" },
+    { code: 126, stdout: "{\"item\":{\"type\":\"command_execution\"}}\n", stderr: "permission denied" }
   ]) {
     assert.equal(isCliStartOrAuthFailure(midRunResult), false);
     let crashCalls = 0;

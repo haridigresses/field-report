@@ -94,7 +94,7 @@ export async function diffInventory(target) {
 
 export async function readMergeRules(repoRoot) {
   try { return (await readFile(path.join(repoRoot, "merge-ready-review.md"), "utf8")).trim(); }
-  catch { return null; }
+  catch (error) { if (error?.code === "ENOENT") return null; throw error; }
 }
 
 export async function pullRequest(project, selector, cwd = process.cwd(), { ghBin = "gh" } = {}) {

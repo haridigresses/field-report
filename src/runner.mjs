@@ -139,10 +139,10 @@ const PRE_RUN_AUTH_OR_BILLING_RE = /\b(?:not logged in|not authenticated|authent
 // crashes that merely mention words like 'token' or 'not found' (R9, L6).
 export function isCliStartOrAuthFailure(result) {
   if (!result || result.timedOut || result.code === 0) return false;
-  if (result.code === 126 || result.code === 127 || result.code === "ENOENT" || result.code === "EACCES") return true;
   const stdout = String(result.stdout || "");
   const stderr = String(result.stderr || "");
   if (STREAMED_REVIEW_ACTIVITY_RE.test(stdout)) return false;
+  if (result.code === 126 || result.code === 127 || result.code === "ENOENT" || result.code === "EACCES") return true;
   if (SPAWN_FAILURE_RE.test(stderr)) return true;
   return PRE_RUN_AUTH_OR_BILLING_RE.test(`${stderr}\n${stdout}`);
 }
