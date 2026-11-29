@@ -143,6 +143,11 @@ function isOurHookGroup(group) {
   return Array.isArray(group?.hooks) && group.hooks.some((h) => String(h?.command || "").includes(HOOK_MARKER));
 }
 
+function hookShellCommand(frBin, sub, hostName = null, fallbackJson = "{}") {
+  const hostSuffix = hostName ? ` --host ${hostName}` : "";
+  return `${quote(frBin)} _hook ${sub}${hostSuffix} || printf '${fallbackJson}\\n'`;
+}
+
 function buildGroupHooks(priorHooks, frBin, specs, hostName = null) {
   const hooks = priorHooks && typeof priorHooks === "object" && !Array.isArray(priorHooks) ? { ...priorHooks } : {};
   // Strip any legacy PreToolUse entries we previously installed; never install PreToolUse (R2).
@@ -151,12 +156,11 @@ function buildGroupHooks(priorHooks, frBin, specs, hostName = null) {
     if (kept.length) hooks.PreToolUse = kept;
     else delete hooks.PreToolUse;
   }
-  const hostSuffix = hostName ? ` --host ${hostName}` : "";
   for (const { eventName, matcher, sub } of specs) {
     const prior = Array.isArray(hooks[eventName]) ? hooks[eventName].filter((item) => !isOurHookGroup(item)) : [];
     const entry = {
       ...(matcher ? { matcher } : {}),
-      hooks: [{ type: "command", command: `${quote(frBin)} _hook ${sub}${hostSuffix}` }]
+      hooks: [{ type: "command", command: hookShellCommand(frBin, sub, hostName) }]
     };
     hooks[eventName] = [...prior, entry];
   }
@@ -227,13 +231,13 @@ export async function installHostHooks({ frBin, repoRoot = null, home = os.homed
         else delete chooks[legacyEvent];
       }
     }
-    const setCursorHook = (eventName, sub) => {
+    const setCursorHook = (eventName, sub, fallbackJson = "{}") => {
       const prior = Array.isArray(chooks[eventName]) ? chooks[eventName].filter((item) => !isOurCursorEntry(item)) : [];
-      chooks[eventName] = [...prior, { command: `${quote(frBin)} _hook ${sub}` }];
+      chooks[eventName] = [...prior, { command: hookShellCommand(frBin, sub, "cursor", fallbackJson) }];
     };
     setCursorHook("sessionStart", "session-start");
     setCursorHook("preCompact", "session-start");
-    setCursorHook("beforeSubmitPrompt", "prompt-submit");
+    setCursorHook("beforeSubmitPrompt", "prompt-submit", "{\"continue\":true}");
     cursor.hooks = chooks;
     await writeJsonAtomic(cursorHooksPath, cursor);
     modified.push(cursorHooksPath);
@@ -248,8 +252,8 @@ export async function installHostHooks({ frBin, repoRoot = null, home = os.homed
     catch (error) { if (error.code !== "ENOENT") throw new Error(`Cannot parse ${agyHooksPath}: ${error.message}`); }
     if (!agy || typeof agy !== "object" || Array.isArray(agy)) agy = {};
     agy["field-report"] = {
-      SessionStart: [{ type: "command", command: `${quote(frBin)} _hook session-start` }],
-      PreInvocation: [{ type: "command", command: `${quote(frBin)} _hook prompt-submit` }]
+      SessionStart: [{ type: "command", command: hookShellCommand(frBin, "session-start", "agy") }],
+      PreInvocation: [{ type: "command", command: hookShellCommand(frBin, "prompt-submit", "agy") }]
     };
     await writeJsonAtomic(agyHooksPath, agy);
     modified.push(agyHooksPath);

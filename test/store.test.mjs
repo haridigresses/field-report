@@ -81,20 +81,30 @@ test("store manages projects, branch reviews, decisions, dispositions, briefs, a
   assert.deepEqual(removedPrompts, { project: "prompts-only", branches: [], promptSessions: 1 });
 });
 
-test("prompt store prunes session files older than 14 days under lock", async (t) => {
+test("prompt store enforces 14-day per-record retention on reads/writes, prunes inside active sessions, and validates project atomically", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "fr-store-prune-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const store = createStore(root);
   await store.saveProject({ id: "sample", label: "Sample", repoPath: root });
 
-  await store.appendPrompt("sample", { host: "claude", sessionId: "stale-session", prompt: "old prompt" });
-  const staleFile = path.join(root, "prompts", "sample", "stale-session.jsonl");
+  await assert.rejects(store.appendPrompt("nonexistent", { host: "claude", sessionId: "s1", prompt: "orphan" }), /Unknown project: nonexistent/);
+
   const twentyDaysAgo = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000);
+  await store.appendPrompt("sample", { host: "claude", sessionId: "stale-session", ts: twentyDaysAgo.toISOString(), prompt: "old prompt" });
+  const staleFile = path.join(root, "prompts", "sample", "stale-session.jsonl");
   await utimes(staleFile, twentyDaysAgo, twentyDaysAgo);
 
-  await store.appendPrompt("sample", { host: "claude", sessionId: "fresh-session", prompt: "new prompt" });
-  const oversized = await store.appendPrompt("sample", { host: "claude", sessionId: "fresh-session", prompt: "p".repeat(120_000) });
+  // Even before another write prunes disk files, reads filter out >14d prompt records
+  await store.appendPrompt("sample", { host: "claude", sessionId: "long-lived", ts: twentyDaysAgo.toISOString(), prompt: "expired prompt in active session" });
+  assert.deepEqual(await store.prompts("sample", "long-lived"), []);
+  assert.deepEqual(await store.promptSessions("sample"), []);
+
+  // Appending a fresh prompt to long-lived prunes both the expired sibling file AND the expired line inside long-lived.jsonl
+  await store.appendPrompt("sample", { host: "claude", sessionId: "long-lived", prompt: "new prompt" });
+  const oversized = await store.appendPrompt("sample", { host: "claude", sessionId: "long-lived", prompt: "p".repeat(120_000) });
   assert.ok(oversized.prompt.length <= 100_000);
   await assert.rejects(readFile(staleFile, "utf8"), (err) => err.code === "ENOENT");
-  assert.equal((await store.prompts("sample", "fresh-session")).length, 2);
+  const rawActiveLines = (await readFile(path.join(root, "prompts", "sample", "long-lived.jsonl"), "utf8")).trim().split("\n");
+  assert.equal(rawActiveLines.length, 2, "expired >14d line inside active session file was pruned on write");
+  assert.equal((await store.prompts("sample", "long-lived")).length, 2);
 });

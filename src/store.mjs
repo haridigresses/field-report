@@ -236,17 +236,18 @@ export function createStore(root = defaultStateRoot()) {
   }
 
   async function addDecision(projectId, branch, value) {
-    const targetProject = await project(projectId);
+    const pid = id(projectId, "Project ID");
     const branchName = requiredString(branch, "Branch", 300);
     const text = requiredString(typeof value === "string" ? value : value?.text, "Decision text", 4000);
-    const decision = {
-      id: randomUUID(),
-      projectId: targetProject.id,
-      branch: branchName,
-      text,
-      createdAt: new Date().toISOString()
-    };
     return locked(async () => {
+      const targetProject = await project(pid);
+      const decision = {
+        id: randomUUID(),
+        projectId: targetProject.id,
+        branch: branchName,
+        text,
+        createdAt: new Date().toISOString()
+      };
       await appendJsonl(branchFile("decisions", targetProject.id, branchName), decision);
       const all = await decisions(targetProject.id, branchName);
       return { decision, count: all.length };
@@ -256,9 +257,9 @@ export function createStore(root = defaultStateRoot()) {
   async function addBrief(projectId, branch, value) {
     const pid = id(projectId, "Project ID");
     const branchName = requiredString(branch, "Branch", 300);
-    await project(pid);
     const brief = { ...value, id: value.id || randomUUID(), projectId: pid, branch: branchName, createdAt: new Date().toISOString() };
     return locked(async () => {
+      await project(pid);
       const [priorBriefs, priorReviews] = await Promise.all([briefs(pid, branchName), reviews(pid, branchName)]);
       if (brief.kind === "mrr") {
         const recorded = priorReviews.find((r) => r.kind === "mrr" && r.role === brief.role && r.head === brief.head);
@@ -280,10 +281,11 @@ export function createStore(root = defaultStateRoot()) {
   }
 
   async function addReview(projectId, branch, value, { beforeAppend } = {}) {
-    const targetProject = await project(projectId);
+    const pid = id(projectId, "Project ID");
     const branchName = requiredString(branch, "Branch", 300);
-    const review = { ...value, id: randomUUID(), projectId: targetProject.id, branch: branchName, recordedAt: new Date().toISOString() };
     return locked(async () => {
+      const targetProject = await project(pid);
+      const review = { ...value, id: randomUUID(), projectId: targetProject.id, branch: branchName, recordedAt: new Date().toISOString() };
       const prior = await reviews(targetProject.id, branchName);
       if (review.runId && prior.some((item) => item.runId === review.runId)) {
         throw new Error("A review brief/run may be recorded only once");
@@ -301,23 +303,25 @@ export function createStore(root = defaultStateRoot()) {
   }
 
   async function addDisposition(projectId, branch, value, { validFindingIds = null } = {}) {
-    const targetProject = await project(projectId);
+    const pid = id(projectId, "Project ID");
     const branchName = requiredString(branch, "Branch", 300);
     const findingId = requiredString(value.findingId, "Finding ID", 20).toUpperCase();
     const actor = requiredString(value.actor, "Acceptance actor (--actor)", 200);
-    const disposition = {
-      id: randomUUID(),
-      projectId: targetProject.id,
-      branch: branchName,
-      findingId,
-      reason: requiredString(value.reason, "Acceptance reason", 4000),
-      actor,
-      createdAt: new Date().toISOString()
-    };
+    const reason = requiredString(value.reason, "Acceptance reason", 4000);
     return locked(async () => {
+      const targetProject = await project(pid);
       if (validFindingIds && !validFindingIds.has(findingId)) {
         throw new Error(`Unknown MRR finding ${findingId} on ${targetProject.id}/${branchName}`);
       }
+      const disposition = {
+        id: randomUUID(),
+        projectId: targetProject.id,
+        branch: branchName,
+        findingId,
+        reason,
+        actor,
+        createdAt: new Date().toISOString()
+      };
       await appendJsonl(branchFile("dispositions", targetProject.id, branchName), disposition);
       return disposition;
     });
@@ -325,15 +329,35 @@ export function createStore(root = defaultStateRoot()) {
 
   const PROMPT_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
-  async function pruneOldPromptFiles(dir, keepFile) {
+  function isFreshPromptRecord(item, nowMs = Date.now()) {
+    const tsMs = Date.parse(String(item?.ts || ""));
+    return Number.isFinite(tsMs) && tsMs >= nowMs - PROMPT_RETENTION_MS;
+  }
+
+  async function writeJsonlAtomic(file, items) {
+    await mkdir(path.dirname(file), { recursive: true });
+    const temporary = `${file}.${process.pid}.${randomUUID()}.next`;
+    const content = items.length ? `${items.map((item) => JSON.stringify(item)).join("\n")}\n` : "";
+    await writeFile(temporary, content, { mode: 0o600 });
+    await rename(temporary, file);
+  }
+
+  async function pruneOldPromptFiles(dir, keepFile, nowMs = Date.now()) {
     let entries;
     try { entries = await readdir(dir); } catch { return; }
-    const cutoff = Date.now() - PROMPT_RETENTION_MS;
+    const cutoff = nowMs - PROMPT_RETENTION_MS;
     await Promise.all(entries.filter((name) => name.endsWith(".jsonl") && path.join(dir, name) !== keepFile).map(async (name) => {
       const file = path.join(dir, name);
       try {
         const info = await stat(file);
-        if (info.mtimeMs < cutoff) await rm(file, { force: true });
+        if (info.mtimeMs < cutoff) {
+          await rm(file, { force: true });
+          return;
+        }
+        const items = await readJsonl(file);
+        const fresh = items.filter((item) => isFreshPromptRecord(item, nowMs));
+        if (!fresh.length) await rm(file, { force: true });
+        else if (fresh.length < items.length) await writeJsonlAtomic(file, fresh);
       } catch {}
     }));
   }
@@ -359,32 +383,42 @@ export function createStore(root = defaultStateRoot()) {
     const promptDir = path.join(root, "prompts", pid);
     const targetFile = path.join(promptDir, `${sessionKey(sid)}.jsonl`);
     return locked(async () => {
-      await appendJsonl(targetFile, record);
-      await pruneOldPromptFiles(promptDir, targetFile);
+      await project(pid);
+      const nowMs = Date.now();
+      const existing = await readJsonl(targetFile);
+      const freshExisting = existing.filter((item) => isFreshPromptRecord(item, nowMs));
+      if (freshExisting.length !== existing.length) {
+        await writeJsonlAtomic(targetFile, [...freshExisting, record]);
+      } else {
+        await appendJsonl(targetFile, record);
+      }
+      await pruneOldPromptFiles(promptDir, targetFile, nowMs);
       return record;
     });
   }
 
   async function prompts(projectId, sessionId = null) {
     const pid = id(projectId, "Project ID");
+    const nowMs = Date.now();
     if (sessionId) {
-      return readJsonl(path.join(root, "prompts", pid, `${sessionKey(sessionId)}.jsonl`));
+      return (await readJsonl(path.join(root, "prompts", pid, `${sessionKey(sessionId)}.jsonl`))).filter((item) => isFreshPromptRecord(item, nowMs));
     }
     let files;
     try { files = (await readdir(path.join(root, "prompts", pid))).filter((f) => f.endsWith(".jsonl")).sort(); }
     catch (error) { if (error.code === "ENOENT") return []; throw error; }
-    const all = (await Promise.all(files.map((file) => readJsonl(path.join(root, "prompts", pid, file))))).flat();
+    const all = (await Promise.all(files.map((file) => readJsonl(path.join(root, "prompts", pid, file))))).flat().filter((item) => isFreshPromptRecord(item, nowMs));
     return all.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
   }
 
   async function promptSessions(projectId) {
     const pid = id(projectId, "Project ID");
+    const nowMs = Date.now();
     let files;
     try { files = (await readdir(path.join(root, "prompts", pid))).filter((f) => f.endsWith(".jsonl")); }
     catch (error) { if (error.code === "ENOENT") return []; throw error; }
     const summaries = [];
     for (const file of files) {
-      const items = await readJsonl(path.join(root, "prompts", pid, file));
+      const items = (await readJsonl(path.join(root, "prompts", pid, file))).filter((item) => isFreshPromptRecord(item, nowMs));
       if (!items.length) continue;
       summaries.push({
         sessionId: decodeBranchKey(file.slice(0, -".jsonl".length)),

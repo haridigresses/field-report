@@ -69,6 +69,13 @@ test("R2, R3 & L3: installHostHooks configures passive hooks across installed ho
   const devinRaw = await readFile(res.devinConfigPath, "utf8");
   assert.match(devinRaw, /_hook prompt-submit --host devin/, "P6: Devin hook explicitly passes --host devin");
 
+  // Shell-level zero-exit fallback: even when frBin is missing on disk, executing the installed hook command exits 0 and emits valid JSON (R2)
+  const missingFrRes = await installHostHooks({ frBin: path.join(home, "missing-bin", "fr"), repoRoot: runtimeRoot, home });
+  const claudeCmd = JSON.parse(await readFile(missingFrRes.claudeSettingsPath, "utf8")).hooks.SessionStart[0].hooks[0].command;
+  const cursorPromptCmd = JSON.parse(await readFile(missingFrRes.cursorHooksPath, "utf8")).hooks.beforeSubmitPrompt[0].command;
+  assert.equal((await exec("sh", ["-c", claudeCmd])).stdout, "{}\n");
+  assert.equal((await exec("sh", ["-c", cursorPromptCmd])).stdout, "{\"continue\":true}\n");
+
   // Legacy Antigravity rules/ removed, plugin.json present
   await assert.rejects(readFile(path.join(home, ".gemini", "config", "plugins", "field-report", "rules", "AGENTS.md"), "utf8"));
   assert.equal(JSON.parse(await readFile(res.agyPluginJsonPath, "utf8")).name, "field-report");
