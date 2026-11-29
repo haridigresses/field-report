@@ -10,7 +10,7 @@ export const HOST_MARKER_END = "<!-- /field-report-host -->";
 export const PATH_MARKER = "# field-report-path";
 export const SHELL_RC_FILES = [".zshrc", ".zprofile", ".bashrc", ".bash_profile"];
 
-const LEGACY_ONBOARDING_LINE_RE = /^-\s*For repository delivery work, read [^\n]*field-report\/host-onboarding\.md[^\n]*\n?/gm;
+const LEGACY_ONBOARDING_LINE_RE = /^\s*(?:-\s*)?For repository delivery work, read [^\n]*field-report\/host-onboarding\.md[^\n]*\n?/gm;
 
 export function skillHostDirs(home = os.homedir()) {
   return [
@@ -114,7 +114,6 @@ export function stripLegacyHostRuleBlock(existingText) {
 
 // Removes legacy Field Report marker blocks from ~/.claude/CLAUDE.md and
 // ~/.codex/AGENTS.md while leaving all other user content untouched (R3).
-// Also removes legacy managed ~/.cursor/rules/field-report.mdc if present.
 export async function removeLegacyHostRules(home = os.homedir()) {
   const edits = [];
   for (const rel of [path.join(".claude", "CLAUDE.md"), path.join(".codex", "AGENTS.md")]) {
@@ -130,16 +129,6 @@ export async function removeLegacyHostRules(home = os.homedir()) {
       lines: stripped.removedSnippets
     });
   }
-
-  const cursorMdc = path.join(home, ".cursor", "rules", "field-report.mdc");
-  try {
-    const mdcText = await readFile(cursorMdc, "utf8");
-    if (mdcText.includes("field-report-onboarding:")) {
-      await rm(cursorMdc, { force: true });
-      edits.push({ file: cursorMdc, action: "deleted legacy static Cursor rule file", lines: ["field-report.mdc"] });
-    }
-  } catch {}
-
   return edits;
 }
 
@@ -244,13 +233,7 @@ export async function backupLegacyV2StateRoot(stateRoot, { now = new Date() } = 
   if (!existsRoot) return { moved: false, from: resolved, to: null };
 
   const hasWorkstreamsDir = await access(path.join(resolved, "workstreams")).then(() => true, () => false);
-  let isSchemaV2 = false;
-  try {
-    const cfg = JSON.parse(await readFile(path.join(resolved, "config.json"), "utf8"));
-    if (cfg?.schemaVersion != null && Number(cfg.schemaVersion) < 3) isSchemaV2 = true;
-  } catch {}
-
-  if (!hasWorkstreamsDir && !isSchemaV2) {
+  if (!hasWorkstreamsDir) {
     return { moved: false, from: resolved, to: null };
   }
 

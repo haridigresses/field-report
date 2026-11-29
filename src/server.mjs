@@ -3,7 +3,7 @@ import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BINARIES, defaultProbe, MODEL_LISTS } from "./doctor.mjs";
-import { LAUNCHERS, normalizeId, OPTIONAL_ROLES, readRawConfig, REVIEW_ROLES, saveSeatConfig, SEAT_PURPOSES } from "./seats.mjs";
+import { LAUNCHERS, normalizeId, readRawConfig, REVIEW_ROLES, saveSeatConfig, SEAT_PURPOSES } from "./seats.mjs";
 import { createStore, PLAN_SERVICES, TODO_SERVICES } from "./store.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -143,7 +143,7 @@ export function createServer({ port, store = createStore(), probe = defaultProbe
     }
 
     if (pathname === "/api/config") {
-      try { return json(res, 200, { ...(await readRawConfig()), roles: REVIEW_ROLES, optionalRoles: OPTIONAL_ROLES, purposes: SEAT_PURPOSES, launchers: LAUNCHERS }); }
+      try { return json(res, 200, { ...(await readRawConfig()), roles: REVIEW_ROLES, purposes: SEAT_PURPOSES, launchers: LAUNCHERS }); }
       catch (error) { return json(res, 500, { error: error.message }); }
     }
 

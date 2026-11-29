@@ -183,4 +183,23 @@ test("R9: executeRoleReview falls back ONLY on CLI start/auth failure — never 
     /timed out/
   );
   assert.equal(timeoutCalls, 1);
+
+  // 6. Non-start mid-run crash (e.g. headCheck failure or runtime panic) -> throws without falling back
+  let crashCalls = 0;
+  await assert.rejects(
+    executeRoleReview({
+      kind: "mrr",
+      role: "correctness",
+      target,
+      inventory,
+      candidates,
+      seatModels,
+      runShell: async () => {
+        crashCalls += 1;
+        return { code: 1, stdout: "", stderr: "Segmentation fault during tool call" };
+      }
+    }),
+    /failed mid-run/
+  );
+  assert.equal(crashCalls, 1);
 });

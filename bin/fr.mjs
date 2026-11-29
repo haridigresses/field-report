@@ -64,13 +64,13 @@ fr ui [--port <n>]
 fr init [--host-hooks]
 fr doctor
 fr seats
-fr project add <id> --repo <path> [--label <label>] [--github owner/repo] [--base main] [--todos github|linear|notion|ref] [--todos-reference <text>|--clear-todos-reference] [--plans repo|linear|notion|ref] [--plans-reference <text>|--clear-plans-reference]
+fr project add <id> --label <label> --repo <path> [--github owner/repo] [--base main] [--todos github|linear|notion|ref] [--todos-reference <text>|--clear-todos-reference] [--plans repo|linear|notion|ref] [--plans-reference <text>|--clear-plans-reference]
 fr project update <id> [--label <label>] [--repo <path>] [--github owner/repo] [--base main] [--todos github|linear|notion|ref] [--todos-reference <text>|--clear-todos-reference] [--plans repo|linear|notion|ref] [--plans-reference <text>|--clear-plans-reference]
 fr project list
 fr project remove <id> [--with-reviews]
 fr identity --role coordinator|owner
 fr crr [--model <id>] [--brief] [--record <file> --brief-id <uuid>]
-fr mrr [--seat correctness|design|intent] [--all] [--model <id>] [--notes <text>] [--brr <file>] [--intent-file <file>] [--session <id>] [--brief] [--record <file> --brief-id <uuid>]
+fr mrr [--seat correctness|design|intent] [--all] [--model <id>] [--notes <text>] [--brr <file>] [--session <id>] [--brief] [--record <file> --brief-id <uuid>]
 fr decide "<exact user quote>"
 fr accept <F-id> --reason <text> --actor <who>
 fr status
@@ -263,10 +263,11 @@ async function main() {
 
   if (command === "project" && subcommand === "add") {
     const projectId = requireValue(third, "Specify project <id>");
+    const label = requireValue(flags.label, "Specify --label <label>");
     const repoPath = requireValue(flags.repo, "Specify --repo <path>");
     const project = await store.saveProject({
       id: projectId,
-      label: flags.label === true ? null : flags.label || projectId,
+      label,
       repoPath,
       githubRepo: flags.github === true ? null : flags.github,
       baseBranch: flags.base === true ? null : flags.base,
@@ -420,9 +421,6 @@ async function main() {
   if (command === "mrr") {
     const project = await requireActiveProject();
     const state = await checkout(process.cwd());
-    if (state.dirty) {
-      throw new Error("Working tree has uncommitted changes; commit or stash before running MRR");
-    }
     const target = await mrrTarget(project, process.cwd());
 
     if (flags.record) {
@@ -450,6 +448,10 @@ async function main() {
       return;
     }
 
+    if (state.dirty) {
+      throw new Error("Working tree has uncommitted changes; commit or stash before running MRR");
+    }
+
     const requestedSeat = flags.seat === true ? null : flags.seat;
     if (requestedSeat && !REVIEW_ROLES.includes(requestedSeat)) {
       throw new Error(`Unknown seat '${requestedSeat}'; seats are ${REVIEW_ROLES.join(", ")}`);
@@ -472,15 +474,11 @@ async function main() {
       } else {
         brr = await detectRepoBrr(target.repoRoot, target.baseHead, inventory.files);
       }
-      const intentFileText = flags["intent-file"] && flags["intent-file"] !== true
-        ? await readFile(path.resolve(flags["intent-file"]), "utf8")
-        : null;
       const userContract = await buildUserContract({
         store,
         project,
         sessionId: flags.session === true ? null : flags.session,
         brr,
-        intentFileText,
         decisions: existing.decisions
       });
       const notesText = flags.notes && flags.notes !== true ? String(flags.notes).trim() : "";
@@ -620,11 +618,13 @@ async function main() {
     console.log(`Todos: ${describeTodos(todosFor(project), project)}`);
     console.log(`Plans: ${describePlans(plansFor(project))}`);
 
+    let branchReviews = [];
     if (state.branch !== "HEAD") {
-      const [branchDecisions, branchReviews] = await Promise.all([
+      const [branchDecisions, loadedReviews] = await Promise.all([
         store.decisions(project.id, state.branch),
         store.reviews(project.id, state.branch)
       ]);
+      branchReviews = loadedReviews;
       if (branchDecisions.length) {
         console.log(`Decisions (fr decide): ${branchDecisions.map((d) => d.text).join(" | ")}`);
       }
@@ -640,19 +640,19 @@ async function main() {
       console.log(`MRR: on ${state.branch} (switch to a feature branch to run MRR)`);
       return;
     }
+    if (!branchReviews.some((r) => r.kind === "mrr")) {
+      console.log("MRR: no MRR");
+      return;
+    }
     let target;
     try {
       target = await mrrTarget(project, process.cwd());
-    } catch {
-      console.log("MRR: no MRR");
+    } catch (error) {
+      console.log(`MRR: ${error.message}`);
       return;
     }
 
     const { gate } = await evaluateBranchMrr(project, target);
-    if (!gate.hasAnyMrrReview) {
-      console.log("MRR: no MRR");
-      return;
-    }
     console.log(printGateSummary(project, target, gate, openReasons({ checkout: state, target })).text);
     return;
   }

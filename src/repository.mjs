@@ -154,14 +154,6 @@ export async function detectRepoBrr(repoRoot, baseHead, changedFiles = []) {
       if (content) return { source: `${candidate} @ ${baseHead.slice(0, 12)}`, text: content, authoritative: true };
     } catch {}
   }
-  try {
-    const listed = await run("git", ["ls-tree", "-r", "--name-only", baseHead, "docs/plans/"], repoRoot);
-    const basePlans = listed.split("\n").filter((file) => /^docs\/plans\/.+\.md$/i.test(file)).sort();
-    if (basePlans.length === 1) {
-      const content = (await run("git", ["show", `${baseHead}:${basePlans[0]}`], repoRoot)).trim();
-      if (content) return { source: `${basePlans[0]} @ ${baseHead.slice(0, 12)}`, text: content, authoritative: true };
-    }
-  } catch {}
   return null;
 }
 

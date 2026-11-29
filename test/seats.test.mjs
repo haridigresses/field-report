@@ -27,20 +27,18 @@ test("the example config seats the three-lab default panel", () => {
   });
 });
 
-test("config file accepts codex, claude, cursor, agy, devin, and native launchers, supports optional crr seat, and rejects malformed seats", () => {
+test("config file accepts codex, claude, cursor, agy, devin, and native launchers and rejects malformed seats", () => {
   const multi = parseSeatConfig({
     schemaVersion: 1,
     seats: {
       correctness: { models: [{ id: "gpt-x", launch: "codex" }, { id: "devin-x", launch: "devin" }] },
       design: { models: [{ id: "gemini-4-neon", launch: "agy", cliModel: "gemini-4-neon-high" }, { id: "grok-4.6", launch: "cursor", cliModel: "cursor-grok-4.6-high" }] },
-      intent: { models: [{ id: "claude-opus-5-5", launch: "claude" }, { id: "local-host", launch: "native" }] },
-      crr: { models: [{ id: "composer-2", launch: "cursor" }] }
+      intent: { models: [{ id: "claude-opus-5-5", launch: "claude" }, { id: "local-host", launch: "native" }] }
     }
   });
   assert.equal(multi.seats.design.models[0].launch, "agy");
   assert.equal(multi.seats.correctness.models[1].launch, "devin");
   assert.equal(multi.seats.intent.models[1].launch, "native");
-  assert.equal(multi.seats.crr.models[0].id, "composer-2");
 
   const broken = (edit) => { const raw = clone(); edit(raw); return () => parseSeatConfig(raw); };
   assert.throws(broken((raw) => { raw.schemaVersion = 2; }), /schemaVersion must be 1/);
@@ -59,17 +57,12 @@ test("plans in the config file fail with a pointer to per-project plan homes", (
   assert.throws(() => parseSeatConfig({ ...clone(), plans: { home: "ref" } }), /plans moved to each project/);
 });
 
-test("crrModels defaults to configured MRR seat models when seats.crr is omitted, or uses seats.crr when set", () => {
+test("crrModels uses configured seat models and rejects unlisted models", () => {
   try {
     useSeatConfig(clone());
     assert.equal(crrModels()[0].id, "gpt-6-astra");
     assert.equal(seatingFor(CRR_ROLE, "grok-4.6-high").model, "grok-4.6");
     assert.throws(() => seatingFor(CRR_ROLE, "unlisted-model"), /not a valid crr model/);
-
-    useSeatConfig({ ...clone(), seats: { ...clone().seats, crr: { models: [{ id: "composer-2", launch: "cursor" }] } } });
-    assert.deepEqual(crrModels().map((m) => m.id), ["composer-2"]);
-    assert.equal(seatingFor(CRR_ROLE).model, "composer-2");
-    assert.throws(() => seatingFor(CRR_ROLE, "grok-4.6"), /not a valid crr model/);
   } finally {
     useSeatConfig(null);
   }

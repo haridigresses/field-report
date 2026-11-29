@@ -84,7 +84,7 @@ test("R8: capturePromptFromHook ignores Codex subagent prompts (agent_id), dedup
   });
   assert.equal(contract.sessionId, "s1");
   assert.equal(contract.promptCount, 2);
-  assert.match(contract.text, /AUTHORITATIVE BRR PLAN/);
+  assert.match(contract.text, /SIGNED-OFF BRR PLAN/);
   assert.match(contract.text, /one session may span multiple branches/);
   assert.match(contract.text, /Actually drop Y, keep X simple/);
   assert.doesNotMatch(contract.text, /Unrelated refactor Z/);
@@ -116,8 +116,9 @@ test("R8: capturePromptFromHook ignores Codex subagent prompts (agent_id), dedup
   await exec("git", ["-C", repo, "commit", "-m", "add plan"]);
   const baseSha = (await exec("git", ["-C", repo, "rev-parse", "HEAD"])).stdout.trim();
 
-  const autoDetected = await detectRepoBrr(repo, baseSha, ["docs/plans/new-decoy.md"]);
+  const autoDetected = await detectRepoBrr(repo, baseSha, ["docs/plans/spec.md"]);
   assert.equal(autoDetected?.authoritative, true);
+  assert.equal(await detectRepoBrr(repo, baseSha, ["src/unrelated.mjs"]), null);
   assert.equal((await verifyBrrAtBaseHead(repo, baseSha, planFile, "Signed-off plan\n")).authoritative, true);
   assert.equal((await verifyBrrAtBaseHead(repo, baseSha, planFile, "Tampered\n")).authoritative, false);
 

@@ -9,8 +9,6 @@ import { fileURLToPath } from "node:url";
 // start-failure fallbacks) and how each launches.
 
 export const REVIEW_ROLES = ["correctness", "design", "intent"];
-export const OPTIONAL_ROLES = ["crr"];
-const ALLOWED_ROLES = [...REVIEW_ROLES, ...OPTIONAL_ROLES];
 
 export const SEAT_PURPOSES = {
   correctness: "Bugs, security, data integrity, error paths, and whether the tests cover them.",
@@ -72,17 +70,14 @@ export function parseSeatConfig(raw) {
   if (raw.plans !== undefined) fail(`plans moved to each project; remove it from ${configPath()} and set it with fr project update <id> --plans <home>, or on the settings page`);
   onlyKeys(raw, ["schemaVersion", "seats"], "the config");
   const rawSeats = object(raw.seats, "seats");
-  const unknown = Object.keys(rawSeats).find((role) => !ALLOWED_ROLES.includes(role));
+  const unknown = Object.keys(rawSeats).find((role) => !REVIEW_ROLES.includes(role));
   if (unknown && RENAMED_SEATS[unknown]) fail(`seats were renamed (${Object.entries(RENAMED_SEATS).map(([old, now]) => `${old} → ${now}`).join(", ")}); rename the keys in ${configPath()}`);
   if (unknown) fail(`seats has unknown seat ${unknown}; seats are ${REVIEW_ROLES.join(", ")}`);
   const seats = {};
   const launches = new Map();
-  for (const role of ALLOWED_ROLES) {
+  for (const role of REVIEW_ROLES) {
     const seat = rawSeats[role];
-    if (!seat) {
-      if (REVIEW_ROLES.includes(role)) fail(`seats is missing seat ${role}`);
-      continue;
-    }
+    if (!seat) fail(`seats is missing seat ${role}`);
     onlyKeys(object(seat, `seats.${role}`), ["models"], `seats.${role}`);
     if (!Array.isArray(seat.models) || !seat.models.length) fail(`seats.${role} needs a non-empty models list`);
     const models = seat.models.map((entry, index) => parseModel(entry, `seats.${role}.models[${index}]`));
@@ -124,7 +119,6 @@ export function seatFor(role) {
 
 export function crrModels() {
   const cfg = seatConfig();
-  if (cfg.seats.crr?.models?.length) return cfg.seats.crr.models;
   const seen = new Set();
   return REVIEW_ROLES.flatMap((role) => cfg.seats[role].models).filter((entry) => {
     if (seen.has(entry.id)) return false;

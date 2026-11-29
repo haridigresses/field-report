@@ -125,6 +125,15 @@ function defaultShellRunner(command, { cwd, env = process.env, timeoutMs = 15 * 
   });
 }
 
+const START_OR_AUTH_FAILURE_RE = /command not found|not found|no such file|enoent|permission denied|eacces|unauthori[sz]ed|forbidden|not authenticated|not logged in|sign in|login|api[-_ ]?key|invalid[-_ ]?key|token|expired|credential|out of credits|insufficient[_ -]?quota|quota|billing|payment|model.*not (?:found|available|supported)|unknown model|invalid model|disabled/i;
+
+export function isCliStartOrAuthFailure(result) {
+  if (!result || result.timedOut || result.code === 0) return false;
+  if (result.code === 126 || result.code === 127) return true;
+  const combined = `${result.stderr || ""}\n${result.stdout || ""}`;
+  return START_OR_AUTH_FAILURE_RE.test(combined);
+}
+
 export function crrModelCandidates(requestedModel = null) {
   const models = crrModels();
   if (requestedModel) {
@@ -244,7 +253,10 @@ export async function executeRoleReview({
       }
 
       const snippet = (result.stderr || result.stdout || `exit code ${result.code}`).trim().split("\n").slice(-3).join(" ").slice(0, 240);
-      const detail = `${entry.id} (${entry.launch}) failed to start: ${snippet}`;
+      if (!isCliStartOrAuthFailure(result)) {
+        throw new Error(`${role} model ${entry.id} (${entry.launch}) failed mid-run (${snippet})`);
+      }
+      const detail = `${entry.id} (${entry.launch}) failed to start/authenticate: ${snippet}`;
       errors.push(detail);
       if (index + 1 < cliCandidates.length) onWarn(`${role}: ${detail}; trying fallback ${cliCandidates[index + 1].id}`);
     }

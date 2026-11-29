@@ -10,24 +10,18 @@ showTab();
 const statusEl = document.querySelector("#status");
 const sourceEl = document.querySelector("#source");
 let roles = [];
-let optionalRoles = ["crr"];
 let purposes = {};
 let launchers = [];
 let seats = {};
-let preservedOptionalSeats = {};
 
 const escape = (value = "") => String(value).replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 function status(text, kind = "") { statusEl.textContent = text; statusEl.className = kind; }
 
 function load(data) {
   roles = data.roles || roles;
-  optionalRoles = data.optionalRoles || optionalRoles;
   purposes = data.purposes || purposes;
   launchers = data.launchers || launchers;
   const raw = data.raw || { seats: {} };
-  preservedOptionalSeats = Object.fromEntries(
-    Object.entries(raw.seats || {}).filter(([role]) => optionalRoles.includes(role))
-  );
   seats = Object.fromEntries(roles.map((role) => [role, (Array.isArray(raw.seats?.[role]?.models) ? raw.seats[role].models : []).filter((model) => model && typeof model === "object").map((model) => ({ id: model.id || "", launch: model.launch || launchers[0], cliModel: model.cliModel || "" }))]));
   sourceEl.textContent = data.exists ? `Editing ${data.path}` : `No config at ${data.path} yet. These are the shipped defaults; Save creates the file.`;
   render();
@@ -101,7 +95,7 @@ seatsEl.addEventListener("click", (event) => {
 });
 
 function draft() {
-  const raw = { schemaVersion: 1, seats: { ...preservedOptionalSeats } };
+  const raw = { schemaVersion: 1, seats: {} };
   for (const role of roles) {
     raw.seats[role] = { models: seats[role].map((model) => {
       const entry = { id: model.id.trim(), launch: model.launch };

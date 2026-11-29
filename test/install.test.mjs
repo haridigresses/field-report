@@ -54,7 +54,7 @@ test("R3: removeLegacyHostRules strips legacy FR marker blocks from CLAUDE.md an
   await writeFile(path.join(home, ".codex", "AGENTS.md"), [
     "# Global Codex Instructions",
     "",
-    "- For repository delivery work, read `/Users/x/.local/share/field-report/host-onboarding.md` and follow the installed Field Report skill for your role.",
+    "For repository delivery work, read `/Users/x/.local/share/field-report/host-onboarding.md` and follow the installed Field Report skill for your role.",
     "- Keep my Context7 rules."
   ].join("\n") + "\n");
 

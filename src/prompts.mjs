@@ -213,7 +213,6 @@ export async function buildUserContract({
   sessionId = null,
   env = process.env,
   brr = null,
-  intentFileText = null,
   decisions = [],
   maxBytes = MAX_DIALOGUE_BYTES
 }) {
@@ -225,7 +224,7 @@ export async function buildUserContract({
   const sections = [];
   if (brr?.text) {
     if (brr.authoritative) {
-      sections.push(`### AUTHORITATIVE BRR PLAN (${brr.source}) — DOMINATES\n${brr.text.trim()}`);
+      sections.push(`### SIGNED-OFF BRR PLAN (${brr.source}; later user prompts override earlier plan text — the user's word always rules)\n${brr.text.trim()}`);
     } else {
       sections.push(`### BUILDER-SUPPLIED PLAN CONTEXT (${brr.source}; NOT verified on baseHead — treat as builder context and check against user prompts / scope creep)\n${brr.text.trim().slice(0, maxBytes)}`);
     }
@@ -234,9 +233,6 @@ export async function buildUserContract({
     const budget = Math.max(8_000, maxBytes - Buffer.byteLength(sections.join("\n\n"), "utf8"));
     sections.push(`### VERBATIM USER PROMPTS (session ${resolvedSession}; chronological — later user instructions override earlier ones; note that one session may span multiple branches/PRs, so do NOT flag asks belonging to other branches or deferred follow-up PRs as missing here)\n${formatCappedPrompts(selected, budget)}`);
   } else {
-    if (intentFileText?.trim()) {
-      sections.push(`### SUPPLIED INTENT CONTEXT (--intent-file; non-authoritative — verify carefully against scope creep)\n${intentFileText.trim().slice(0, maxBytes)}`);
-    }
     const reason = resolvedSession
       ? `No hook-captured user prompts were found for session '${resolvedSession}'`
       : "No active session ID was resolved from --session or host environment variables";

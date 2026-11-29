@@ -43,7 +43,6 @@ test("R14: / redirects 302 to /settings, and settings page saves only valid conf
     assert.equal(initial.exists, false);
     assert.deepEqual(initial.raw, JSON.parse(await readFile(EXAMPLE_SEATS, "utf8")));
     assert.deepEqual(initial.roles, ["correctness", "design", "intent"]);
-    assert.deepEqual(initial.optionalRoles, ["crr"]);
 
     const config = { ...initial.raw, seats: { ...initial.raw.seats, design: { models: [{ id: "gemini-4-neon", launch: "agy", cliModel: "gemini-4-neon-high" }] } } };
     const saved = await post(JSON.stringify(config));
