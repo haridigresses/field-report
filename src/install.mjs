@@ -1,6 +1,12 @@
-import { access, lstat, mkdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { access, constants, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
+import { gitCommonDir } from "./repository.mjs";
+import { normalizePlans, normalizeTodos } from "./store.mjs";
+
+const exec = promisify(execFile);
 
 export const SKILL_NAMES = ["field-report", "brr", "fr-grill-me", "fr-ask-questions"];
 export const REMOVED_SKILL_NAMES = ["repo-coordinator", "workstream-orchestrator"];
@@ -12,14 +18,51 @@ export const SHELL_RC_FILES = [".zshrc", ".zprofile", ".bashrc", ".bash_profile"
 
 const LEGACY_ONBOARDING_LINE_RE = /^\s*(?:-\s*)?For repository delivery work, read [^\n]*field-report\/host-onboarding\.md[^\n]*\n?/gm;
 
-export function skillHostDirs(home = os.homedir()) {
-  return [
-    path.join(home, ".codex", "skills"),
-    path.join(home, ".claude", "skills"),
-    path.join(home, ".cursor", "skills"),
-    path.join(home, ".config", "devin", "skills"),
-    path.join(home, ".gemini", "config", "plugins", "field-report", "skills")
-  ];
+export const HOST_SPECS = [
+  { id: "codex", binary: "codex", rootDir: (home) => path.join(home, ".codex"), skillsDir: (home) => path.join(home, ".codex", "skills") },
+  { id: "claude", binary: "claude", rootDir: (home) => path.join(home, ".claude"), skillsDir: (home) => path.join(home, ".claude", "skills") },
+  { id: "cursor", binary: "cursor-agent", rootDir: (home) => path.join(home, ".cursor"), skillsDir: (home) => path.join(home, ".cursor", "skills") },
+  { id: "devin", binary: "devin", rootDir: (home) => path.join(home, ".config", "devin"), skillsDir: (home) => path.join(home, ".config", "devin", "skills") },
+  { id: "agy", binary: "agy", rootDir: (home) => path.join(home, ".gemini"), skillsDir: (home) => path.join(home, ".gemini", "config", "plugins", "field-report", "skills") }
+];
+
+export function skillHostDirs(home = os.homedir(), hosts = null) {
+  const allowed = hosts ? new Set(hosts) : null;
+  return HOST_SPECS
+    .filter((spec) => !allowed || allowed.has(spec.id))
+    .map((spec) => spec.skillsDir(home));
+}
+
+async function executableInPath(binary, searchPath) {
+  const dirs = String(searchPath || "").split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    try {
+      await access(path.join(dir, binary), constants.X_OK);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+// Detects which of the 5 supported hosts are actually installed/present on the
+// machine so install never creates empty config directories for absent hosts (L3).
+export async function detectInstalledHosts(home = os.homedir(), { env = null } = {}) {
+  const realHome = path.resolve(os.homedir());
+  const resolvedHome = path.resolve(home);
+  const searchPath = env != null
+    ? String(env.PATH || "")
+    : !process.env.FIELD_REPORT_HOME && resolvedHome === realHome
+      ? [process.env.PATH, path.join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"].filter(Boolean).join(path.delimiter)
+      : path.join(home, ".local", "bin");
+
+  const installed = [];
+  for (const spec of HOST_SPECS) {
+    const dirPresent = await access(spec.rootDir(home)).then(() => true, () => false);
+    if (dirPresent || await executableInPath(spec.binary, searchPath)) {
+      installed.push(spec.id);
+    }
+  }
+  return installed;
 }
 
 async function writeTextThroughSymlink(file, content, mode) {
@@ -40,10 +83,10 @@ async function writeTextThroughSymlink(file, content, mode) {
   await rename(temporary, target);
 }
 
-export async function linkSkills(repoRoot, home = os.homedir()) {
+export async function linkSkills(repoRoot, home = os.homedir(), { hosts = null } = {}) {
   const ownPluginSkillsDir = path.join(home, ".gemini", "config", "plugins", "field-report", "skills");
   const destinations = [];
-  for (const host of skillHostDirs(home)) {
+  for (const host of skillHostDirs(home, hosts)) {
     const isOwnPlugin = path.resolve(host) === path.resolve(ownPluginSkillsDir);
     for (const removed of REMOVED_SKILL_NAMES) {
       const stale = path.join(host, removed);
@@ -112,8 +155,9 @@ export function stripLegacyHostRuleBlock(existingText) {
   return { text: current, changed: removedSnippets.length > 0, removedSnippets };
 }
 
-// Removes legacy Field Report marker blocks from ~/.claude/CLAUDE.md and
-// ~/.codex/AGENTS.md while leaving all other user content untouched (R3).
+// Removes legacy Field Report marker blocks and onboarding lines (bulleted or
+// unbulleted) from ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md while leaving all
+// other user content untouched (R3, L3).
 export async function removeLegacyHostRules(home = os.homedir()) {
   const edits = [];
   for (const rel of [path.join(".claude", "CLAUDE.md"), path.join(".codex", "AGENTS.md")]) {
@@ -130,6 +174,64 @@ export async function removeLegacyHostRules(home = os.homedir()) {
     });
   }
   return edits;
+}
+
+// Removes stale ~/.local/share/field-report/host-onboarding.md and
+// cursor-onboarding.py on install (L3).
+export async function removeLegacyOnboardingFiles(home = os.homedir()) {
+  const shareDir = path.join(home, ".local", "share", "field-report");
+  const removed = [];
+  for (const name of ["host-onboarding.md", "cursor-onboarding.py"]) {
+    const target = path.join(shareDir, name);
+    const exists = await access(target).then(() => true, () => false);
+    if (!exists) continue;
+    await rm(target, { force: true });
+    removed.push(target);
+  }
+  try {
+    const remaining = await readdir(shareDir);
+    if (remaining.length === 0) await rm(shareDir, { recursive: true, force: true });
+  } catch {}
+  return removed;
+}
+
+export function isManagedPreCommitHook(text) {
+  return Boolean(text) && /field-report-(?:commit-gate|managed-pre-commit):/.test(text);
+}
+
+// Removes FR-managed .git/hooks/pre-commit files in registered repositories and
+// restores .field-report-preserved if present (L1, matching 1c0de7a:bin/fr.mjs:496-498).
+export async function cleanupLegacyPreCommitHooks(projects = []) {
+  const actions = [];
+  const seenHooks = new Set();
+  for (const project of projects || []) {
+    if (!project?.repoPath) continue;
+    let hook;
+    try {
+      hook = (await exec("git", ["rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-commit"], { cwd: project.repoPath, timeout: 10_000 })).stdout.trim();
+    } catch {
+      continue;
+    }
+    if (!hook || seenHooks.has(hook)) continue;
+    seenHooks.add(hook);
+
+    let existing = null;
+    try { existing = await readFile(hook, "utf8"); }
+    catch (error) { if (error.code === "ENOENT") continue; throw error; }
+    if (!isManagedPreCommitHook(existing)) continue;
+
+    const preserved = `${hook}.field-report-preserved`;
+    let action = "removed Field Report pre-commit hook";
+    try {
+      await rename(preserved, hook);
+      action = "removed Field Report pre-commit hook and restored .field-report-preserved";
+    } catch (error) {
+      if (error.code === "ENOENT") await rm(hook, { force: true });
+      else throw error;
+    }
+    actions.push({ projectId: project.id, hook, action });
+  }
+  return actions;
 }
 
 function activeNonCommentLines(text) {
@@ -225,16 +327,18 @@ function formatDateStamp(date = new Date()) {
   return `${yyyy}${mm}${dd}`;
 }
 
-// Hard cut for legacy v2 state root (R4): if stateRoot contains v2 workstream
-// state, move it aside to <stateRoot>-v2-backup-<YYYYMMDD> before init.
+// Hard cut for legacy v2 state root (R4, L2, C2): if stateRoot contains v2
+// workstream state, move it aside to <stateRoot>-v2-backup-<YYYYMMDD> and copy
+// existing projects/*.json whose repoPath exists on disk into the fresh state
+// root (deduping duplicate repoPath / common git dir entries).
 export async function backupLegacyV2StateRoot(stateRoot, { now = new Date() } = {}) {
   const resolved = path.resolve(stateRoot);
   const existsRoot = await access(resolved).then(() => true, () => false);
-  if (!existsRoot) return { moved: false, from: resolved, to: null };
+  if (!existsRoot) return { moved: false, from: resolved, to: null, copiedProjects: [], skippedProjects: [] };
 
   const hasWorkstreamsDir = await access(path.join(resolved, "workstreams")).then(() => true, () => false);
   if (!hasWorkstreamsDir) {
-    return { moved: false, from: resolved, to: null };
+    return { moved: false, from: resolved, to: null, copiedProjects: [], skippedProjects: [] };
   }
 
   const stamp = formatDateStamp(now);
@@ -245,5 +349,82 @@ export async function backupLegacyV2StateRoot(stateRoot, { now = new Date() } = 
     suffix += 1;
   }
   await rename(resolved, candidate);
-  return { moved: true, from: resolved, to: candidate };
+
+  const copiedProjects = [];
+  const skippedProjects = [];
+  let projectFiles = [];
+  try {
+    projectFiles = (await readdir(path.join(candidate, "projects"))).filter((name) => name.endsWith(".json")).sort();
+  } catch {}
+
+  const parsedEntries = [];
+  for (const file of projectFiles) {
+    const full = path.join(candidate, "projects", file);
+    try {
+      const raw = JSON.parse(await readFile(full, "utf8"));
+      if (!raw?.id || !raw?.repoPath || !/^[a-z0-9]+(?:[a-z0-9_-]*[a-z0-9])?$/.test(String(raw.id).toLowerCase())) {
+        skippedProjects.push({ id: raw?.id || file, reason: "invalid project record" });
+        continue;
+      }
+      parsedEntries.push({ file, raw });
+    } catch {
+      skippedProjects.push({ id: file, reason: "unreadable JSON" });
+    }
+  }
+
+  // Prefer the most recently updated entry when deduping duplicate repos (C2).
+  parsedEntries.sort((a, b) => String(b.raw.updatedAt || "").localeCompare(String(a.raw.updatedAt || "")) || a.file.localeCompare(b.file));
+
+  const seenIds = new Set();
+  const seenRepoPaths = new Map();
+  const seenCommonDirs = new Map();
+  for (const { raw } of parsedEntries) {
+    const pid = String(raw.id).toLowerCase();
+    if (seenIds.has(pid)) continue;
+    const repoPath = path.resolve(String(raw.repoPath));
+    const repoExists = await access(repoPath).then(() => true, () => false);
+    if (!repoExists) {
+      skippedProjects.push({ id: pid, reason: `repoPath missing on disk (${repoPath})` });
+      continue;
+    }
+    const commonDir = await gitCommonDir(repoPath);
+    const dupOwner = seenRepoPaths.get(repoPath) || (commonDir ? seenCommonDirs.get(commonDir) : null);
+    if (dupOwner) {
+      skippedProjects.push({ id: pid, reason: `duplicate repository already registered under '${dupOwner}'` });
+      continue;
+    }
+
+    let todos;
+    let plans;
+    try { todos = normalizeTodos(raw.todos); } catch { todos = normalizeTodos(null); }
+    try { plans = normalizePlans(raw.plans); } catch { plans = normalizePlans(null); }
+
+    const migrated = {
+      schemaVersion: 3,
+      revision: (Number(raw.revision) || 0) + 1,
+      id: pid,
+      label: String(raw.label || pid).trim() || pid,
+      repoPath,
+      ...(commonDir ? { commonDir } : {}),
+      githubRepo: raw.githubRepo && String(raw.githubRepo).trim() ? String(raw.githubRepo).trim() : null,
+      baseBranch: raw.baseBranch && String(raw.baseBranch).trim() ? String(raw.baseBranch).trim() : "main",
+      todos,
+      plans,
+      updatedAt: new Date().toISOString()
+    };
+
+    const destDir = path.join(resolved, "projects");
+    await mkdir(destDir, { recursive: true });
+    const targetFile = path.join(destDir, `${pid}.json`);
+    const tempFile = `${targetFile}.${process.pid}.next`;
+    await writeFile(tempFile, `${JSON.stringify(migrated, null, 2)}\n`, { mode: 0o600 });
+    await rename(tempFile, targetFile);
+
+    seenIds.add(pid);
+    seenRepoPaths.set(repoPath, pid);
+    if (commonDir) seenCommonDirs.set(commonDir, pid);
+    copiedProjects.push(pid);
+  }
+
+  return { moved: true, from: resolved, to: candidate, copiedProjects, skippedProjects };
 }

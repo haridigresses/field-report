@@ -44,12 +44,14 @@ test("projectConfigs detects .devin and .mcp.json in repo parents but stops at h
   assert.match(found[0], /\.devin\/config\.local\.json$/);
 });
 
-test("runReview writes temporary config, omits --sandbox, and cleans up after exit", async (t) => {
+test("C7: runReview writes temporary config, warns instead of refusing on workspace .mcp.json/.devin, omits --sandbox, and cleans up after exit", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "fr-devin-run-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const prompt = path.join(root, "prompt.txt");
   await writeFile(prompt, "review prompt");
+  await writeFile(path.join(root, ".mcp.json"), "{}");
   let tempConfigPath = null;
+  const warnings = [];
   const spawnFn = (cmd, args) => {
     assert.equal(cmd, "devin");
     assert.equal(args.includes("--sandbox"), false);
@@ -66,10 +68,14 @@ test("runReview writes temporary config, omits --sandbox, and cleans up after ex
   };
   const code = await runReview(["--base", base, "--head", head, "--model", "swe-1.6", "--prompt-file", prompt], {
     cwd: root,
+    home: os.homedir(),
     env: { ...process.env, XDG_CONFIG_HOME: root },
+    onWarn: (msg) => warnings.push(msg),
     spawnFn
   });
   assert.equal(code, 0);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /WARN fr-devin-review: workspace has project Devin\/MCP config \(\.mcp\.json\)/);
   assert.equal(existsSync(tempConfigPath), false);
 });
 

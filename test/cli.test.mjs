@@ -54,7 +54,6 @@ function makeEnvelope(verdict = "GO", extras = {}) {
     unresolved: [],
     ...(extras.questions ? { questions: extras.questions } : {}),
     summary: extras.summary || "Reviewed diff.",
-    ...(extras.intentSummary ? { intentSummary: extras.intentSummary } : {}),
     scores: { mergeReadiness: verdict === "GO" ? 90 : 40, structuralRisk: verdict === "GO" ? 10 : 60, implementationQuality: 85, evidenceConfidence: 90, outcomeConfidence: 88 },
     scoreRationale: { mergeReadiness: "r", structuralRisk: "r", implementationQuality: "r", evidenceConfidence: "r", outcomeConfidence: "r" },
     ...(extras.mrr !== false ? {
@@ -92,25 +91,36 @@ test("R1, R5, R6, R7, R9, R12, R14: full branch-keyed CRR + MRR + fr decide + fr
   const { root, repo, run } = await makeFixture(t);
   await exec("git", ["checkout", "-b", "feat/pr1"], { cwd: repo });
 
-  // R14: before commits or MRR on feature branch, fr status prints MRR: no MRR
-  assert.match(await run(["status"]), /MRR: no MRR/);
+  // R14 & C9: before commits or MRR on feature branch, fr status prints MRR: no MRR plus closing reminder
+  const initialStatus = await run(["status"]);
+  assert.match(initialStatus, /MRR: no MRR/);
+  assert.match(initialStatus, /Reviews never require permission\. Do not auto-open a pull request/);
 
-  // R5: stage a change and run CRR via --brief / --record on a CLI-configured model (R9: no launch="native" lock!)
+  // Create a docs/plans/plan.md on baseHead to verify L5: NOT auto-loaded unless --brr is passed
+  await exec("git", ["checkout", "main"], { cwd: repo });
+  await exec("git", ["branch", "-D", "feat/pr1"], { cwd: repo });
+  await writeFile(path.join(repo, "plan.md"), "Explicit plan doc context\n");
+  await exec("git", ["add", "plan.md"], { cwd: repo });
+  await exec("git", ["commit", "-m", "add plan"], { cwd: repo });
+  await exec("git", ["push", "origin", "main"], { cwd: repo });
+  await exec("git", ["checkout", "-b", "feat/pr1"], { cwd: repo });
+
+  // R5 & L6: stage a change and run CRR via --brief / --record on ANY model (including unlisted local model!)
   await writeFile(path.join(repo, "README.md"), "feature change\n");
   await exec("git", ["add", "README.md"], { cwd: repo });
 
   // R6: record verbatim user quote with fr decide
   assert.match(await run(["decide", "Ship PR 1 first, defer Battlefield UI to PR 2"]), /Recorded decision 1/);
 
-  const crrBriefOut = JSON.parse(await run(["crr", "--brief", "--model", "grok-4.6"]));
+  const crrBriefOut = JSON.parse(await run(["crr", "--brief", "--model", "local-qwen-coder"]));
   assert.equal(crrBriefOut.brief.kind, "crr");
-  assert.equal(crrBriefOut.brief.model, "grok-4.6");
+  assert.equal(crrBriefOut.brief.model, "local-qwen-coder");
   assert.match(crrBriefOut.prompt, /Decisions recorded by the agent \(fr decide — agent-transcribed; verify against hook-captured user prompts when present\):/);
   assert.doesNotMatch(crrBriefOut.prompt, /USER CONTRACT/, "R13: CRR must never run buildUserContract");
 
   const crrFile = path.join(root, "crr-no-go.json");
   await writeFile(crrFile, JSON.stringify(makeEnvelope("NO_GO", { mrr: false, findings: ["Minor staging gap"] })));
-  await assert.rejects(run(["crr", "--record", crrFile, "--brief-id", crrBriefOut.brief.id]), (err) => err.code === 1 && /CRR \(grok-4\.6\): NO_GO/.test(err.stdout));
+  await assert.rejects(run(["crr", "--record", crrFile, "--brief-id", crrBriefOut.brief.id]), (err) => err.code === 1 && /CRR \(local-qwen-coder\): NO_GO/.test(err.stdout));
   await assert.rejects(run(["gate", "crr"]), (err) => err.code === 1 && /crr gate @ [0-9a-f]{12}: BLOCKED/.test(err.stdout));
 
   // R5: one verdict per staged tree, no shopping!
@@ -121,33 +131,38 @@ test("R1, R5, R6, R7, R9, R12, R14: full branch-keyed CRR + MRR + fr decide + fr
 
   // Still no MRR -> fr status prints MRR: no MRR (while also showing CRR score/findings!)
   const statusBeforeMrr = await run(["status"]);
-  assert.match(statusBeforeMrr, /CRR: crr \[grok-4\.6\]: NO_GO/);
+  assert.match(statusBeforeMrr, /CRR: crr \[local-qwen-coder\]: NO_GO/);
   assert.match(statusBeforeMrr, /MRR: no MRR/);
 
-  // R9: --brief / --record works for ANY configured model on correctness, design, intent without launch="native"
+  // R9 & L5: --brief / --record works for ANY configured model; --brr included ONLY when explicitly passed
   const cBrief = JSON.parse(await run(["mrr", "--brief", "--seat", "correctness"]));
   const dBrief = JSON.parse(await run(["mrr", "--brief", "--seat", "design"]));
-  const iBrief = JSON.parse(await run(["mrr", "--brief", "--seat", "intent"]));
+  const iBriefNoBrr = JSON.parse(await run(["mrr", "--brief", "--seat", "intent"]));
+  assert.doesNotMatch(iBriefNoBrr.prompt, /Explicit plan doc context/, "L5: no auto plan loading without --brr");
+  const iBrief = JSON.parse(await run(["mrr", "--brief", "--seat", "intent", "--brr", path.join(repo, "plan.md")]));
   assert.doesNotMatch(cBrief.prompt, /USER CONTRACT/, "R13: correctness never gets USER CONTRACT");
   assert.doesNotMatch(dBrief.prompt, /USER CONTRACT/, "R13: design never gets USER CONTRACT");
   assert.match(iBrief.prompt, /## USER CONTRACT/, "R13: intent gets USER CONTRACT");
+  assert.match(iBrief.prompt, /Plan document \(--brr — context, not hook-verified user words; plan\.md\)/, "L5: explicit --brr context label");
   assert.match(iBrief.prompt, /LIMITATION: NO HOOK-CAPTURED USER PROMPTS/, "R8: intent never throws when no session prompts exist");
 
   const cFile = path.join(root, "c.json");
   const dFile = path.join(root, "d.json");
   const iFile = path.join(root, "i.json");
-  await writeFile(cFile, JSON.stringify(makeEnvelope("GO", { questions: ["Keep default port 4177?"] })));
+  const bigPadding = " ".repeat(105_000);
+  await writeFile(cFile, `${bigPadding}${JSON.stringify(makeEnvelope("GO", { questions: ["Keep default port 4177?"] }))}`);
   await writeFile(dFile, JSON.stringify(makeEnvelope("NO_GO", { findings: ["Unlikely edge case"] })));
-  await writeFile(iFile, JSON.stringify(makeEnvelope("GO", { intentSummary: "Goal: ship PR 1." })));
+  await writeFile(iFile, JSON.stringify(makeEnvelope("GO")));
 
-  await assert.rejects(run(["mrr", "--record", cFile, "--brief-id", cBrief.brief.id]));
-  await assert.rejects(run(["mrr", "--record", dFile, "--brief-id", dBrief.brief.id]));
-  await assert.rejects(run(["mrr", "--record", iFile, "--brief-id", iBrief.brief.id]), (err) => /F1: Unlikely edge case/.test(err.stdout));
+  await assert.rejects(run(["mrr", "--record", cFile, "--brief-id", cBrief.brief.id, "--reviewer", "rev-1"]));
+  await assert.rejects(run(["mrr", "--record", dFile, "--brief-id", dBrief.brief.id, "--reviewer", "rev-2"]));
+  await assert.rejects(run(["mrr", "--record", iFile, "--brief-id", iBrief.brief.id, "--reviewer", "rev-3"]), (err) => /F1: Unlikely edge case/.test(err.stdout));
 
-  // Agent self-acceptance rejected; human acceptance clears F1 and surfaces questions prominently (R7)
-  await assert.rejects(run(["accept", "F1", "--reason", "fine", "--actor", "claude"]), /must name the human/);
+  // L4: --actor required (non-empty), no Intent Playback or reports/*.md; human acceptance clears F1 and surfaces questions (R7)
+  await assert.rejects(run(["accept", "F1", "--reason", "fine"]), /Specify --actor/);
   const acceptedOut = await run(["accept", "F1", "--reason", "Fails safe", "--actor", "hari"]);
   assert.match(acceptedOut, /READY on this HEAD/);
+  assert.doesNotMatch(acceptedOut, /Intent Playback|Field Report saved:/);
   assert.match(acceptedOut, /Questions for the user/);
   assert.match(acceptedOut, /Keep default port 4177\?/);
 
@@ -171,7 +186,7 @@ test("F1 f747ac7: carried GO ancestry is bounded strictly to baseHead..head so r
   for (const role of ["correctness", "design", "intent"]) {
     const b = JSON.parse(await run(["mrr", "--brief", "--seat", role]));
     const f = path.join(root, `v1-${role}.json`);
-    await writeFile(f, JSON.stringify(makeEnvelope("GO", role === "intent" ? { intentSummary: "v1" } : {})));
+    await writeFile(f, JSON.stringify(makeEnvelope("GO")));
     await run(["mrr", "--record", f, "--brief-id", b.brief.id]).catch(() => {});
   }
   assert.match(await run(["gate", "open"]), /READY on this HEAD/);
@@ -187,4 +202,61 @@ test("F1 f747ac7: carried GO ancestry is bounded strictly to baseHead..head so r
   await exec("git", ["commit", "-m", "v2"], { cwd: repo });
 
   await assert.rejects(run(["gate", "open"]), (err) => /missing correctness review/.test(err.stdout || err.stderr), "pre-merge GOs on baseHead must not carry forward");
+
+  // C1: recording two seats with the same reviewer ID blocks fr gate open
+  for (const [role, rev] of [["correctness", "same-agent"], ["design", "same-agent"], ["intent", "other-agent"]]) {
+    const b = JSON.parse(await run(["mrr", "--brief", "--seat", role]));
+    const f = path.join(root, `v2-${role}.json`);
+    await writeFile(f, JSON.stringify(makeEnvelope("GO")));
+    await run(["mrr", "--record", f, "--brief-id", b.brief.id, "--reviewer", rev]).catch(() => {});
+  }
+  await assert.rejects(run(["gate", "open"]), (err) => /Review seats require distinct reviewer IDs/.test(err.stdout || err.stderr));
+});
+
+test("L1, L2, L3 & L6: end-to-end scripts/install.mjs preserves v2 projects, cleans pre-commit hooks & onboarding, and skips absent hosts", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "fr-e2e-install-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const home = path.join(root, "home");
+  const stateRoot = path.join(root, "state");
+  const cfgPath = path.join(root, "config.json");
+  const projectRepo = path.join(root, "project-repo");
+  await exec("git", ["init", "-b", "main", projectRepo]);
+
+  // Seed legacy pre-commit hook + preserved user hook
+  const hook = path.join(projectRepo, ".git", "hooks", "pre-commit");
+  await exec("mkdir", ["-p", path.dirname(hook)]);
+  await writeFile(`${hook}.field-report-preserved`, "#!/bin/sh\necho user-hook\n", { mode: 0o755 });
+  await writeFile(hook, "#!/bin/sh\n# field-report-commit-gate:v4\nexec '/usr/local/bin/fr' gate checkout\n", { mode: 0o755 });
+
+  // Seed v2 state root with workstreams/ and registered project
+  await exec("mkdir", ["-p", path.join(stateRoot, "workstreams"), path.join(stateRoot, "projects")]);
+  await writeFile(path.join(stateRoot, "config.json"), JSON.stringify({ schemaVersion: 2 }));
+  await writeFile(path.join(stateRoot, "projects", "demo.json"), JSON.stringify({ id: "demo", label: "Demo", repoPath: projectRepo }));
+
+  // Seed only .claude + stale host-onboarding.md (absent codex/cursor/agy/devin)
+  await exec("mkdir", ["-p", path.join(home, ".claude"), path.join(home, ".local", "share", "field-report")]);
+  await writeFile(path.join(home, ".local", "share", "field-report", "host-onboarding.md"), "stale\n");
+
+  const installScript = path.resolve("scripts/install.mjs");
+  const out = (await exec(process.execPath, [installScript], {
+    env: {
+      ...process.env,
+      HOME: home,
+      ZDOTDIR: home,
+      FIELD_REPORT_HOME: home,
+      FIELD_REPORT_STATE_ROOT: stateRoot,
+      FIELD_REPORT_CONFIG: cfgPath
+    }
+  })).stdout;
+
+  assert.match(out, /NOTICE: Moved legacy v2 workstream state aside:/);
+  assert.match(out, /NOTICE: Preserved 1 registered project\(s\).*demo/);
+  assert.match(out, /MODIFIED .*host-onboarding\.md: removed stale legacy onboarding file/);
+  assert.match(out, /MODIFIED .*pre-commit \(demo\): removed Field Report pre-commit hook and restored \.field-report-preserved/);
+  assert.match(out, /skipped absent hosts: codex, cursor, devin, agy/);
+
+  assert.equal(await readFile(hook, "utf8"), "#!/bin/sh\necho user-hook\n");
+  await assert.rejects(readFile(path.join(home, ".codex", "hooks.json"), "utf8"));
+  await assert.rejects(readFile(path.join(home, ".config", "devin", "config.json"), "utf8"));
 });

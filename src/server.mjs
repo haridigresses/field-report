@@ -52,7 +52,8 @@ async function projectList(store) {
   return Promise.all(projects.map(async (project) => ({
     ...project,
     repoExists: await access(project.repoPath).then(() => true, () => false),
-    branches: (await store.trackedBranches(project.id)).length
+    branches: (await store.trackedBranches(project.id)).length,
+    promptSessions: await store.trackedPromptSessionCount(project.id)
   })));
 }
 
@@ -106,7 +107,8 @@ export function createServer({ port, store = createStore(), probe = defaultProbe
         if (pathname === "/api/projects/remove") {
           await store.removeProject(input.id, {
             withReviews: input.withReviews === true,
-            expectedBranches: Number.isInteger(input.expectedBranches) ? input.expectedBranches : null
+            expectedBranches: Number.isInteger(input.expectedBranches) ? input.expectedBranches : null,
+            expectedPromptSessions: Number.isInteger(input.expectedPromptSessions) ? input.expectedPromptSessions : null
           });
         } else {
           await store.updateProject(input.id, {

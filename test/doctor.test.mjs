@@ -102,12 +102,15 @@ test("doctor passes with 0 warnings on a cleanly configured 5-host machine", asy
   assert.match(formatDoctor(results), /Ready\.$/);
 });
 
-test("R4: doctor warns read-only on untrusted Codex hooks, claude --system-prompt-file aliases, and legacy CLAUDE.md blocks", async (t) => {
+test("R4 & L7: doctor warns read-only (never fails) on untrusted Codex hooks, claude --system-prompt-file aliases, legacy CLAUDE.md blocks, disableAllHooks=true, and disabled Agy plugin", async (t) => {
   const { home, stateRoot } = await installedHome();
   t.after(() => rm(home, { recursive: true, force: true }));
   await writeFile(path.join(home, ".codex", "config.toml"), "");
   await writeFile(path.join(home, ".zshrc"), "alias claude='claude --system-prompt-file ~/.claude/rules.md'\n");
   await writeFile(path.join(home, ".claude", "CLAUDE.md"), "<!-- field-report-host -->\nold\n<!-- /field-report-host -->\n");
+  await writeFile(path.join(home, ".claude", "settings.local.json"), JSON.stringify({ disableAllHooks: true }));
+  await mkdir(path.join(home, ".gemini", "config"), { recursive: true });
+  await writeFile(path.join(home, ".gemini", "config", "config.json"), JSON.stringify({ plugins: { "field-report": { enabled: false } } }));
 
   const results = await doctor({
     runtimeRoot,
@@ -119,9 +122,12 @@ test("R4: doctor warns read-only on untrusted Codex hooks, claude --system-promp
     loadConfig: () => config,
     probe: probeWith(allCommands)
   });
+  assert.deepEqual(results.filter((item) => item.level === "fail"), [], "L7: none of these read-only host checks may hard-fail");
   assert.equal(byLabel(results, "codex hook trust").level, "warn");
   assert.equal(byLabel(results, "shell .zshrc:1").level, "warn");
   assert.equal(byLabel(results, "claude CLAUDE.md").level, "warn");
+  assert.equal(byLabel(results, "claude local settings").level, "warn");
+  assert.equal(byLabel(results, "antigravity plugin").level, "warn");
 });
 
 test("fr doctor never creates state on an uninitialized machine", async (t) => {

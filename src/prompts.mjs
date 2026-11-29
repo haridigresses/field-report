@@ -223,11 +223,8 @@ export async function buildUserContract({
 
   const sections = [];
   if (brr?.text) {
-    if (brr.authoritative) {
-      sections.push(`### SIGNED-OFF BRR PLAN (${brr.source}; later user prompts override earlier plan text — the user's word always rules)\n${brr.text.trim()}`);
-    } else {
-      sections.push(`### BUILDER-SUPPLIED PLAN CONTEXT (${brr.source}; NOT verified on baseHead — treat as builder context and check against user prompts / scope creep)\n${brr.text.trim().slice(0, maxBytes)}`);
-    }
+    const sourceSuffix = brr.source ? `; ${brr.source}` : "";
+    sections.push(`### Plan document (--brr — context, not hook-verified user words${sourceSuffix})\n${brr.text.trim().slice(0, maxBytes)}`);
   }
   if (selected.length) {
     const budget = Math.max(8_000, maxBytes - Buffer.byteLength(sections.join("\n\n"), "utf8"));
@@ -242,7 +239,7 @@ export async function buildUserContract({
   return {
     text: sections.join("\n\n"),
     sessionId: resolvedSession || null,
-    hasBrr: Boolean(brr?.text && brr.authoritative),
+    hasBrr: Boolean(brr?.text),
     promptCount: selected.length
   };
 }

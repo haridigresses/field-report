@@ -57,12 +57,14 @@ test("plans in the config file fail with a pointer to per-project plan homes", (
   assert.throws(() => parseSeatConfig({ ...clone(), plans: { home: "ref" } }), /plans moved to each project/);
 });
 
-test("crrModels uses configured seat models and rejects unlisted models", () => {
+test("L6: CRR accepts any model (defaulting to local), while MRR seats require configured models", () => {
   try {
     useSeatConfig(clone());
     assert.equal(crrModels()[0].id, "gpt-6-astra");
+    assert.equal(seatingFor(CRR_ROLE).model, "local");
     assert.equal(seatingFor(CRR_ROLE, "grok-4.6-high").model, "grok-4.6");
-    assert.throws(() => seatingFor(CRR_ROLE, "unlisted-model"), /not a valid crr model/);
+    assert.equal(seatingFor(CRR_ROLE, "custom-local-v2").model, "custom-local-v2");
+    assert.throws(() => seatingFor("design", "unlisted-model"), /not a valid design model/);
   } finally {
     useSeatConfig(null);
   }
@@ -74,7 +76,6 @@ test("editing the config later does not reinterpret recorded reviews", () => {
   const makeReview = (brief) => validateReview({
     reviewComplete: true, independent: true, verdict: "GO", kind: "mrr", role: brief.role, runId: brief.id, branch, head, baseHead, model: brief.model, route: "cli",
     findings: [], unresolved: [], summary: "Clean.",
-    ...(brief.role === "intent" ? { intentSummary: "Goal: ship x." } : {}),
     scores: { mergeReadiness: 90, structuralRisk: 10, implementationQuality: 85, evidenceConfidence: 90, outcomeConfidence: 85 },
     scoreRationale: { mergeReadiness: "r", structuralRisk: "r", implementationQuality: "r", evidenceConfidence: "r", outcomeConfidence: "r" },
     necessity: "necessary", simplerPath: "None.", scopeDrift: "none", contractIntegrity: "sound", evidenceQuality: "strong"

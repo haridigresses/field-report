@@ -6,7 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 import { buildUserContract, capturePromptFromHook, formatCappedPrompts, readConfiguredProjects, resolveEnvSessionId } from "../src/prompts.mjs";
-import { detectRepoBrr, verifyBrrAtBaseHead } from "../src/repository.mjs";
+import * as repositoryModule from "../src/repository.mjs";
 import { createStore } from "../src/store.mjs";
 
 const exec = promisify(execFile);
@@ -80,11 +80,13 @@ test("R8: capturePromptFromHook ignores Codex subagent prompts (agent_id), dedup
     store,
     project,
     env: { FR_SESSION_ID: "s1" },
-    brr: { source: "docs/plans/x.md @ base", text: "Approved BRR plan", authoritative: true }
+    brr: { source: "docs/plans/x.md", text: "Explicitly supplied plan" }
   });
   assert.equal(contract.sessionId, "s1");
   assert.equal(contract.promptCount, 2);
-  assert.match(contract.text, /SIGNED-OFF BRR PLAN/);
+  assert.equal(contract.hasBrr, true);
+  assert.match(contract.text, /Plan document \(--brr — context, not hook-verified user words; docs\/plans\/x\.md\)/);
+  assert.doesNotMatch(contract.text, /SIGNED-OFF BRR PLAN/);
   assert.match(contract.text, /one session may span multiple branches/);
   assert.match(contract.text, /Actually drop Y, keep X simple/);
   assert.doesNotMatch(contract.text, /Unrelated refactor Z/);
@@ -108,19 +110,9 @@ test("R8: capturePromptFromHook ignores Codex subagent prompts (agent_id), dedup
   assert.equal(unknownSessionContract.promptCount, 0);
   assert.match(unknownSessionContract.text, /No hook-captured user prompts were found for session 'devin-no-prompts-yet'/);
 
-  // BRR baseHead verification
-  await mkdir(path.join(repo, "docs", "plans"), { recursive: true });
-  const planFile = path.join(repo, "docs", "plans", "spec.md");
-  await writeFile(planFile, "Signed-off plan\n");
-  await exec("git", ["-C", repo, "add", "docs/plans/spec.md"]);
-  await exec("git", ["-C", repo, "commit", "-m", "add plan"]);
-  const baseSha = (await exec("git", ["-C", repo, "rev-parse", "HEAD"])).stdout.trim();
-
-  const autoDetected = await detectRepoBrr(repo, baseSha, ["docs/plans/spec.md"]);
-  assert.equal(autoDetected?.authoritative, true);
-  assert.equal(await detectRepoBrr(repo, baseSha, ["src/unrelated.mjs"]), null);
-  assert.equal((await verifyBrrAtBaseHead(repo, baseSha, planFile, "Signed-off plan\n")).authoritative, true);
-  assert.equal((await verifyBrrAtBaseHead(repo, baseSha, planFile, "Tampered\n")).authoritative, false);
+  // L5: detectRepoBrr and verifyBrrAtBaseHead are removed
+  assert.equal("detectRepoBrr" in repositoryModule, false);
+  assert.equal("verifyBrrAtBaseHead" in repositoryModule, false);
 
   // strict: true propagates corrupt project JSON (F1 4be17e4)
   await writeFile(path.join(store.root, "projects", "broken.json"), "{bad");

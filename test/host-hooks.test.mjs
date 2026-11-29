@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -11,11 +11,13 @@ import { createStore } from "../src/store.mjs";
 const exec = promisify(execFile);
 const runtimeRoot = path.resolve(".");
 
-test("R2 & R3: installHostHooks configures passive SessionStart + prompt-submit across all 5 hosts with zero PreToolUse hooks", async (t) => {
+test("R2, R3 & L3: installHostHooks configures passive hooks across installed hosts, strips PreToolUse, and skips absent hosts without creating empty config dirs", async (t) => {
   const home = await mkdtemp(path.join(os.tmpdir(), "fr-host-hooks-"));
   t.after(() => rm(home, { recursive: true, force: true }));
 
-  // Seed legacy PreToolUse and cursor-onboarding.py entries to verify clean removal
+  // Seed all 5 host roots plus legacy PreToolUse and cursor-onboarding.py entries
+  await mkdir(path.join(home, ".codex"), { recursive: true });
+  await mkdir(path.join(home, ".config", "devin"), { recursive: true });
   await mkdir(path.join(home, ".claude"), { recursive: true });
   await writeFile(path.join(home, ".claude", "settings.json"), JSON.stringify({
     hooks: {
@@ -40,6 +42,7 @@ test("R2 & R3: installHostHooks configures passive SessionStart + prompt-submit 
   await writeFile(path.join(home, ".gemini", "config", "plugins", "field-report", "rules", "AGENTS.md"), "legacy");
 
   const res = await installHostHooks({ frBin: "/Users/test/.local/bin/fr", repoRoot: runtimeRoot, home });
+  assert.deepEqual(res.skipped, []);
 
   for (const [kind, file] of [
     ["codex", res.codexHooksPath],
@@ -66,6 +69,22 @@ test("R2 & R3: installHostHooks configures passive SessionStart + prompt-submit 
   // Legacy Antigravity rules/ removed, plugin.json present
   await assert.rejects(readFile(path.join(home, ".gemini", "config", "plugins", "field-report", "rules", "AGENTS.md"), "utf8"));
   assert.equal(JSON.parse(await readFile(res.agyPluginJsonPath, "utf8")).name, "field-report");
+
+  // L3: Machine with only Claude and Cursor installed must NOT create .codex, .gemini, or .config/devin
+  const partialHome = await mkdtemp(path.join(os.tmpdir(), "fr-host-hooks-partial-"));
+  t.after(() => rm(partialHome, { recursive: true, force: true }));
+  await mkdir(path.join(partialHome, ".claude"), { recursive: true });
+  await mkdir(path.join(partialHome, ".cursor"), { recursive: true });
+
+  const partialRes = await installHostHooks({ frBin: "/Users/test/.local/bin/fr", repoRoot: runtimeRoot, home: partialHome });
+  assert.deepEqual(partialRes.installedHosts.sort(), ["claude", "cursor"]);
+  assert.deepEqual(partialRes.skipped.sort(), ["agy", "codex", "devin"]);
+  assert.equal(partialRes.codexHooksPath, null);
+  assert.equal(partialRes.agyHooksPath, null);
+  assert.equal(partialRes.devinConfigPath, null);
+  await assert.rejects(access(path.join(partialHome, ".codex")));
+  await assert.rejects(access(path.join(partialHome, ".gemini")));
+  await assert.rejects(access(path.join(partialHome, ".config", "devin")));
 });
 
 test("R2, R3 & R8: handleHostHook emits 0 tokens ({}) on non-FR repos, exports FR_SESSION_ID, prints Devin --session, and always exits 0 on errors", async (t) => {

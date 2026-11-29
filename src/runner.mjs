@@ -38,7 +38,7 @@ export function buildReviewPrompt({
       ? "Seat: correctness. Inspect bugs, security, data integrity, race conditions, error handling, regressions, and test coverage."
       : brief.role === "design"
         ? "Seat: design. Inspect whether this mechanism is needed, whether a simpler shape exists, authority boundaries, and maintainability."
-        : "Seat: intent. Compose `intentSummary` (concise Markdown: Goal + Settled Decisions/Pivots) from USER CONTRACT below (when USER CONTRACT notes that no hook-captured prompts were found, note that limitation in `summary`, derive `intentSummary` from available BRR/decisions/commit messages/notes, and review without returning NO_GO solely because prompts were not captured). A single session's prompts may cover multiple branches or follow-up PRs—judge only whether THIS branch's diff matches its relevant asks and do not flag work deferred to other branches/PRs as missing. Builder Technical Rationale may explain why technical dependencies/files were touched to fulfill the ask, NEVER justify unrequested product scope when user prompts are present. Put unsettled product choices in `questions` (a question alone is not a NO_GO).";
+        : "Seat: intent. Inspect what the change does: whether it matches the user's requests and decisions with no unrequested scope (when USER CONTRACT notes that no hook-captured prompts were found, note that limitation in `summary` and review intent against commit messages, `--notes`, agent-recorded `fr decide` entries, and `--brr` plan docs without returning NO_GO solely because prompts were not captured). A single session's prompts may cover multiple branches or follow-up PRs—judge only whether THIS branch's diff matches its relevant asks and do not flag work deferred to other branches/PRs as missing. Builder Technical Rationale may explain why technical dependencies/files were touched to fulfill the ask, NEVER justify unrequested product scope when user prompts are present. Put unsettled product choices in `questions` (a question alone is not a NO_GO).";
 
   const files = (inventory.files || []).map((file) => `- ${file}`).join("\n") || "- none listed";
   const rulesBlock = mergeRules ? `\n\n## Repository Merge Quality Rules (merge-ready-review.md)\n${mergeRules}` : "";
@@ -51,8 +51,8 @@ export function buildReviewPrompt({
 
   const intentSections = !isCrr && brief.role === "intent"
     ? [
-        "\n\n## USER CONTRACT (AUTHORITATIVE — compose `intentSummary` strictly from this)",
-        userContract?.text || "No user prompts or BRR captured; note this limitation in `summary` and put unsettled product choices in `questions`.",
+        "\n\n## USER CONTRACT",
+        userContract?.text || "No user prompts or --brr plan supplied; note this limitation in `summary` and put unsettled product choices in `questions`.",
         "\n\n## BUILDER TECHNICAL RATIONALE (NON-CONTRACT CONTEXT — explains file/dependency mechanics only)",
         builderRationale?.trim() || "(none provided)"
       ].join("\n")
@@ -64,7 +64,7 @@ export function buildReviewPrompt({
 
   const schemaDesc = isCrr
     ? `Return ONLY one JSON object (no prose or Markdown fences) with: reviewComplete=true, independent=true, runId="${brief.id}", verdict="GO"|"NO_GO", findings (string[] — MUST be [] when verdict="GO"; put non-blocking observations in summary), summary (string), scores ({mergeReadiness, structuralRisk, implementationQuality, evidenceConfidence, outcomeConfidence}, each integer 0-100), and scoreRationale ({mergeReadiness, structuralRisk, implementationQuality, evidenceConfidence, outcomeConfidence}, each concise string).`
-    : `Return ONLY one JSON object (no prose or Markdown fences) with: reviewComplete=true, independent=true, runId="${brief.id}", verdict="GO"|"NO_GO", findings (string[] — MUST be [] when verdict="GO"), unresolved (string[] — MUST be [] when verdict="GO"), questions (string[]), summary (string),${brief.role === "intent" ? ' intentSummary (string: concise Markdown playback of Goal + Key User Decisions/Pivots),' : ""} scores ({mergeReadiness, structuralRisk, implementationQuality, evidenceConfidence, outcomeConfidence}, each integer 0-100), scoreRationale ({mergeReadiness, structuralRisk, implementationQuality, evidenceConfidence, outcomeConfidence}, each concise string), necessity="necessary"|"questionable_roi", simplerPath (string explaining simpler alternatives or that none were found), scopeDrift="none"|"minor"|"material", contractIntegrity="sound"|"mixed"|"broken", and evidenceQuality="strong"|"mixed"|"weak".`;
+    : `Return ONLY one JSON object (no prose or Markdown fences) with: reviewComplete=true, independent=true, runId="${brief.id}", verdict="GO"|"NO_GO", findings (string[] — MUST be [] when verdict="GO"), unresolved (string[] — MUST be [] when verdict="GO"), questions (string[]), summary (string), scores ({mergeReadiness, structuralRisk, implementationQuality, evidenceConfidence, outcomeConfidence}, each integer 0-100), scoreRationale ({mergeReadiness, structuralRisk, implementationQuality, evidenceConfidence, outcomeConfidence}, each concise string), necessity="necessary"|"questionable_roi", simplerPath (string explaining simpler alternatives or that none were found), scopeDrift="none"|"minor"|"material", contractIntegrity="sound"|"mixed"|"broken", and evidenceQuality="strong"|"mixed"|"weak".`;
 
   return [
     `Independently review repository checkout (${targetDesc}) as ${brief.role} using model ${brief.model}.`,
@@ -125,13 +125,21 @@ function defaultShellRunner(command, { cwd, env = process.env, timeoutMs = 15 * 
   });
 }
 
-const START_OR_AUTH_FAILURE_RE = /command not found|not found|no such file|enoent|permission denied|eacces|unauthori[sz]ed|forbidden|not authenticated|not logged in|sign in|login|api[-_ ]?key|invalid[-_ ]?key|token|expired|credential|out of credits|insufficient[_ -]?quota|quota|billing|payment|model.*not (?:found|available|supported)|unknown model|invalid model|disabled/i;
+const SPAWN_FAILURE_RE = /\b(?:ENOENT|EACCES)\b|(?:^|\n)\s*(?:zsh|sh|bash|env|node|fr-[a-z-]+):\s*(?:[^\n]*:\s*)?(?:command not found|no such file or directory|permission denied)\b/i;
+const STREAMED_REVIEW_ACTIVITY_RE = /"type"\s*:\s*"(?:assistant|tool_call|tool_use|tool_result)"|"item"\s*:\s*\{[^\n]*"type"\s*:\s*"(?:agent_message|command_execution|reasoning)"|"(?:verdict|reviewComplete)"\s*:/;
+const PRE_RUN_AUTH_OR_BILLING_RE = /\b(?:not logged in|not authenticated|authentication (?:failed|required|error)|unauthori[sz]ed|invalid api[-_ ]?key|missing api[-_ ]?key|api[-_ ]?key (?:is )?(?:missing|invalid|expired|required)|please (?:run )?(?:claude |codex |cursor-agent |agy |devin )?(?:auth )?login|sign in required|out of credits|insufficient[_ -]?quota|billing (?:hard limit|error|inactive)|payment required|credit balance is too low|unknown model|invalid model|model [^\n]{1,80} (?:not available|not supported|does not exist|access denied))\b/i;
 
+// Strictly classifies genuine spawn/missing-binary failures or explicit pre-run
+// authentication/billing rejection before review execution — never mid-run
+// crashes that merely mention words like 'token' or 'not found' (R9, L6).
 export function isCliStartOrAuthFailure(result) {
   if (!result || result.timedOut || result.code === 0) return false;
-  if (result.code === 126 || result.code === 127) return true;
-  const combined = `${result.stderr || ""}\n${result.stdout || ""}`;
-  return START_OR_AUTH_FAILURE_RE.test(combined);
+  if (result.code === 126 || result.code === 127 || result.code === "ENOENT" || result.code === "EACCES") return true;
+  const stdout = String(result.stdout || "");
+  const stderr = String(result.stderr || "");
+  if (STREAMED_REVIEW_ACTIVITY_RE.test(stdout)) return false;
+  if (SPAWN_FAILURE_RE.test(stderr)) return true;
+  return PRE_RUN_AUTH_OR_BILLING_RE.test(`${stderr}\n${stdout}`);
 }
 
 export function crrModelCandidates(requestedModel = null) {
@@ -139,8 +147,8 @@ export function crrModelCandidates(requestedModel = null) {
   if (requestedModel) {
     const norm = normalizeId(requestedModel);
     const matched = models.find((entry) => entry.id === norm || entry.cliModel === requestedModel);
-    if (!matched) {
-      throw new Error(`${requestedModel} is not a valid crr model (valid: ${models.map((m) => m.id).join(", ")}). Add it to ${configSource()} to use it.`);
+    if (!matched || matched.launch === "native") {
+      throw new Error(`CRR model '${requestedModel}' has no CLI launcher in ${configSource()}; run CRR via a fresh subagent with 'fr crr --brief --model ${requestedModel}' and 'fr crr --record <file> --brief-id <uuid>' (CRR accepts any model on --brief/--record).`);
     }
     return [matched];
   }
@@ -245,7 +253,7 @@ export async function executeRoleReview({
         } catch (parseError) {
           throw new Error(`${role} model ${entry.id} (${entry.launch}) returned an invalid review envelope: ${parseError.message}`);
         }
-        return { review: { ...validated, rawSource: String(rawOutput).slice(0, 100_000) }, brief, attempted: errors };
+        return { review: { ...validated, rawSource: String(rawOutput) }, brief, attempted: errors };
       }
 
       if (/"(?:verdict|reviewComplete)"\s*:/.test(String(rawOutput || ""))) {

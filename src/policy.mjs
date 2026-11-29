@@ -1,4 +1,4 @@
-import { configSource, crrModels, normalizeId, REVIEW_ROLES, seatFor } from "./seats.mjs";
+import { configSource, launchEntry, normalizeId, REVIEW_ROLES, seatFor } from "./seats.mjs";
 
 const SHA = /^[0-9a-f]{40}$/i;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -41,13 +41,31 @@ export function identityKey(projectId, role) {
   return { key: `${project}/${role}`, fallback: `${project}/${role}-2` };
 }
 
+// CRR accepts any model (defaulting to "local", matching 1c0de7a / L6); MRR seats
+// accept only models listed for that seat in config.json (R9).
 export function seatingFor(role, model = null, route = null) {
-  const entries = role === CRR_ROLE ? crrModels() : seatFor(role).models;
+  if (role === CRR_ROLE) {
+    const raw = String(model || "local").trim();
+    if (!raw) throw new Error("crr requires a model id");
+    const norm = normalizeId(raw);
+    let entry = null;
+    try { entry = norm ? launchEntry(norm) : null; } catch {}
+    const selected = norm || raw;
+    const resolvedRoute = route || (entry && entry.launch !== "native" ? "cli" : "native");
+    return {
+      role: CRR_ROLE,
+      intended: "local",
+      model: selected,
+      launch: entry?.launch || "native",
+      cliModel: entry?.cliModel || raw,
+      route: resolvedRoute
+    };
+  }
+  const entries = seatFor(role).models;
   const seatModels = entries.map((entry) => entry.id);
   const selected = model ? normalizeId(model) : seatModels[0];
   if (!selected || !seatModels.includes(selected)) {
-    const where = role === CRR_ROLE ? `seats in ${configSource()}` : `seats.${role}.models in ${configSource()}`;
-    throw new Error(`${model} is not a valid ${role} model (valid: ${seatModels.join(", ")}). Add it to ${where} to use it.`);
+    throw new Error(`${model} is not a valid ${role} model (valid: ${seatModels.join(", ")}). Add it to seats.${role}.models in ${configSource()} to use it.`);
   }
   const entry = entries.find((item) => item.id === selected);
   const resolvedRoute = route || (entry?.launch === "native" ? "native" : "cli");
@@ -81,12 +99,21 @@ export function validateReview(input, brief) {
   }
 
   let seatModels = null;
-  let normalizedModel = normalizeId(input.model);
-  if (!normalizedModel) throw new Error("Review requires a valid normalized model id");
-  if (brief?.model && normalizeId(brief.model) !== normalizedModel) throw new Error("Review model must match its brief");
-  if (brief?.seatModels) {
-    if (!fitsSeat(normalizedModel, brief)) throw new Error(`${role} review model ${normalizedModel} is not on its seat's valid list`);
-    seatModels = [...seatModelsFor(brief)];
+  let normalizedModel;
+  if (kind === "crr") {
+    const crrModel = normalizeId(input.model) || String(input.model || "").trim();
+    if (!crrModel) throw new Error("Review requires a model id");
+    const expected = normalizeId(brief?.model) || String(brief?.model || "").trim();
+    if (expected && expected !== crrModel) throw new Error("Review model must match its brief");
+    normalizedModel = crrModel;
+  } else {
+    normalizedModel = normalizeId(input.model);
+    if (!normalizedModel) throw new Error("Review requires a valid normalized model id");
+    if (brief?.model && normalizeId(brief.model) !== normalizedModel) throw new Error("Review model must match its brief");
+    if (brief?.seatModels) {
+      if (!fitsSeat(normalizedModel, brief)) throw new Error(`${role} review model ${normalizedModel} is not on its seat's valid list`);
+      seatModels = [...seatModelsFor(brief)];
+    }
   }
   if (!["native", "cli"].includes(input.route) || (brief && input.route !== brief.route)) throw new Error("Review route must match its brief");
   if (!Array.isArray(input.findings) || !input.findings.every((item) => typeof item === "string" && item.trim())) throw new Error("Review findings must be a nonblank string array");
@@ -101,12 +128,14 @@ export function validateReview(input, brief) {
   if (kind === "mrr") {
     for (const [key, values] of Object.entries(SIGNAL_VALUES)) if (!values.includes(input[key])) throw new Error(`${key} must be one of: ${values.join(", ")}`);
     if (!String(input.simplerPath || "").trim()) throw new Error("simplerPath must explain alternatives considered and discarded, or state that none were found");
-    if (role === "intent" && !String(input.intentSummary || "").trim()) throw new Error("intent seat review requires a nonblank intentSummary playback");
   }
+
+  const reviewerId = String(input.reviewerId || input.reviewerTaskId || `${input.route}:${normalizedModel}:${input.runId.slice(0, 8)}`).trim();
+  if (!reviewerId) throw new Error("Review requires a reviewer ID");
 
   return {
     runId: input.runId,
-    reviewerId: String(input.reviewerId || `${input.route}:${normalizedModel}:${input.runId.slice(0, 8)}`),
+    reviewerId,
     kind,
     role,
     branch: input.branch,
@@ -123,7 +152,6 @@ export function validateReview(input, brief) {
     unresolved,
     ...(input.questions?.length ? { questions: [...input.questions] } : {}),
     summary: input.summary.trim(),
-    ...(input.intentSummary ? { intentSummary: input.intentSummary.trim() } : {}),
     scores: { ...input.scores },
     scoreRationale: { ...input.scoreRationale },
     ...(kind === "mrr"
@@ -239,8 +267,14 @@ export function evaluateMrrGate({ target, reviews, dispositions = [], ancestors 
       notes.push(`${seat.role} asks the user: ${question}`);
     }
   }
+  // Light reviewer independence (C1, matching 1c0de7a:src/policy.mjs:221-222):
+  // satisfied seats must carry distinct reviewer IDs.
+  const satisfied = Object.values(seats).filter((seat) => seat.state === "satisfied").map((seat) => seat.review);
+  const reviewerIds = satisfied.map((review) => review.reviewerId || review.reviewerTaskId).filter(Boolean);
+  if (new Set(reviewerIds).size !== reviewerIds.length) {
+    reasons.push("Review seats require distinct reviewer IDs");
+  }
   const lanes = Object.fromEntries(REVIEW_ROLES.map((role) => [role, seats[role].review || null]));
-  const latestIntent = [...(reviews || [])].reverse().find((review) => isMrrSeatReview(review) && review.role === "intent" && review.intentSummary);
   const hasAnyMrrReview = (reviews || []).some(isMrrSeatReview);
   return {
     ready: reasons.length === 0,
@@ -252,8 +286,7 @@ export function evaluateMrrGate({ target, reviews, dispositions = [], ancestors 
     questions,
     lanes,
     seats,
-    ledger,
-    intentSummary: lanes.intent?.intentSummary || latestIntent?.intentSummary || null
+    ledger
   };
 }
 
@@ -315,52 +348,4 @@ export function readyLabel(gate) {
   if (!gate.ready) return "BLOCKED";
   const carried = Object.values(gate.seats || {}).filter((seat) => seat.carried).map((seat) => seat.role);
   return carried.length ? `READY (carried; not reviewed on this HEAD by: ${carried.join(", ")})` : "READY on this HEAD";
-}
-
-export function renderFieldReportMarkdown({ project, branch, pr = null, target, gate, decisions = [] }) {
-  const lines = [
-    `# Field Report: ${project.label || project.id} · \`${branch}\``,
-    "",
-    `- **Project:** \`${project.id}\``,
-    `- **Branch:** \`${branch}\`${pr ? ` (PR #${pr.number}${pr.isDraft ? " · Draft" : ""})` : ""}`,
-    `- **Target:** \`${short(target.baseHead)}..${short(target.head)}\``,
-    `- **MRR Gate:** **${readyLabel(gate)}**`,
-    `- **Updated:** ${new Date().toISOString()}`,
-    ""
-  ];
-
-  lines.push("## Intent Playback", "");
-  lines.push(gate.intentSummary || "_Intent seat has not run yet._", "");
-
-  if (decisions.length) {
-    lines.push("## Decisions Recorded by Agent (`fr decide`)", "");
-    for (const item of decisions) lines.push(`- ${typeof item === "string" ? item : item.text}`);
-    lines.push("");
-  }
-
-  if (gate.questions?.length) {
-    lines.push("## Questions for You", "");
-    for (const item of gate.questions) lines.push(`- **${item.role}:** ${item.question}`);
-    lines.push("");
-  }
-
-  lines.push("## Seat Verdicts & Scores", "");
-  for (const role of REVIEW_ROLES) {
-    const seat = gate.seats?.[role];
-    const review = seat?.review;
-    if (!review) {
-      lines.push(`### ${role}: _missing_`, "");
-      continue;
-    }
-    const delta = seat.carried ? ` _(carried from \`${short(review.head)}\`, ${seat.behind} commit${seat.behind === 1 ? "" : "s"} behind)_` : ` _(\`${short(review.head)}\`)_`;
-    lines.push(`### ${role}: **${review.verdict}** via \`${review.model}\`${delta}`);
-    lines.push(`- **Scores:** readiness ${review.scores.mergeReadiness}% · structural risk ${review.scores.structuralRisk}% · implementation quality ${review.scores.implementationQuality}% · evidence ${review.scores.evidenceConfidence}% · outcome ${review.scores.outcomeConfidence}%`);
-    lines.push(`- **Signals:** necessity \`${review.necessity}\` · scope drift \`${review.scopeDrift}\` · contract \`${review.contractIntegrity}\` · evidence \`${review.evidenceQuality}\``);
-    lines.push(`- **Summary:** ${review.summary}`);
-    lines.push(`- **Simpler path:** ${review.simplerPath}`);
-    for (const finding of seat.open || []) lines.push(`- **Open finding (${finding.id}):** ${finding.text}`);
-    for (const finding of seat.accepted || []) lines.push(`- **Accepted (${finding.id} by ${finding.disposition.actor}):** ${finding.text} — _${finding.disposition.reason}_`);
-    lines.push("");
-  }
-  return lines.join("\n").trim();
 }

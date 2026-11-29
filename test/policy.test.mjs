@@ -65,6 +65,7 @@ function makeReview(role, extras = {}) {
     reviewComplete: true,
     independent: true,
     runId: brief.id,
+    ...(extras.reviewerId ? { reviewerId: extras.reviewerId } : {}),
     kind: brief.kind,
     role: brief.role,
     branch: brief.branch,
@@ -79,7 +80,6 @@ function makeReview(role, extras = {}) {
     unresolved: extras.unresolved || [],
     ...(extras.questions ? { questions: extras.questions } : {}),
     summary: extras.summary || "Thorough adversarial review",
-    ...(role === "intent" ? { intentSummary: extras.intentSummary || "Goal: implement R1-R16." } : {}),
     scores: { mergeReadiness: 90, structuralRisk: 10, implementationQuality: 88, evidenceConfidence: 92, outcomeConfidence: 91 },
     scoreRationale: { mergeReadiness: "r", structuralRisk: "r", implementationQuality: "r", evidenceConfidence: "r", outcomeConfidence: "r" },
     ...(!isCrr ? {
@@ -161,9 +161,20 @@ test("R7: unsettled product questions never block READY and are surfaced promine
     dispositions: [{ findingId: "F1", actor: "hari", reason: "Fails safe" }]
   });
   assert.equal(accepted.ready, true);
+  assert.equal("intentSummary" in accepted, false, "L4: intentSummary dropped");
   assert.deepEqual(accepted.questions, [{ role: "correctness", question: "Should cache TTL be 5m or 15m?" }]);
   assert.ok(accepted.notes.some((n) => n.includes("correctness asks the user: Should cache TTL be 5m or 15m?")));
   assert.ok(accepted.notes.some((n) => n.includes("design F1 accepted by hari: Fails safe")));
+
+  // C1: 3 distinct reviewer IDs required across MRR seats
+  const colliding = [
+    makeReview("correctness", { reviewerId: "subagent-same" }),
+    makeReview("design", { reviewerId: "subagent-same" }),
+    makeReview("intent", { reviewerId: "subagent-intent" })
+  ];
+  const collidingGate = evaluateMrrGate({ target: mrrTarget, reviews: colliding });
+  assert.equal(collidingGate.ready, false);
+  assert.match(collidingGate.reasons.join(" "), /Review seats require distinct reviewer IDs/);
 });
 
 test("R1 & R10: botsReasons has no draft ceremony, blocks empty check rollups, and separates bot vs human threads calmly", () => {

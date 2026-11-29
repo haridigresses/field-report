@@ -1,6 +1,7 @@
 import { access, appendFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { detectInstalledHosts, HOST_SPECS } from "./install.mjs";
 import { quote } from "./machines.mjs";
 import { capturePromptFromHook, readConfiguredProjects } from "./prompts.mjs";
 import { gitCommonDir } from "./repository.mjs";
@@ -155,117 +156,137 @@ function buildGroupHooks(priorHooks, frBin, specs) {
   return hooks;
 }
 
-export async function installHostHooks({ frBin, repoRoot = null, home = os.homedir() }) {
+export async function installHostHooks({ frBin, repoRoot = null, home = os.homedir(), env = null, installedHosts = null }) {
+  const present = new Set(installedHosts || await detectInstalledHosts(home, { env }));
+  const skipped = HOST_SPECS.map((spec) => spec.id).filter((id) => !present.has(id));
   const modified = [];
 
+  let codexHooksPath = null;
+  let claudeSettingsPath = null;
+  let cursorHooksPath = null;
+  let agyHooksPath = null;
+  let agyPluginJsonPath = null;
+  let devinConfigPath = null;
+
   // 1. Codex (~/.codex/hooks.json): SessionStart (startup|clear|compact) + UserPromptSubmit
-  const codexHooksPath = path.join(home, ".codex", "hooks.json");
-  let codex = {};
-  try { codex = JSON.parse(await readFile(codexHooksPath, "utf8")); }
-  catch (error) { if (error.code !== "ENOENT") throw new Error(`Cannot parse ${codexHooksPath}: ${error.message}`); }
-  if (!codex || typeof codex !== "object" || Array.isArray(codex)) codex = {};
-  codex.hooks = buildGroupHooks(codex.hooks, frBin, [
-    { eventName: "SessionStart", matcher: "startup|clear|compact", sub: "session-start" },
-    { eventName: "UserPromptSubmit", matcher: "", sub: "prompt-submit" }
-  ]);
-  await writeJsonAtomic(codexHooksPath, codex);
-  modified.push(codexHooksPath);
+  if (present.has("codex")) {
+    codexHooksPath = path.join(home, ".codex", "hooks.json");
+    let codex = {};
+    try { codex = JSON.parse(await readFile(codexHooksPath, "utf8")); }
+    catch (error) { if (error.code !== "ENOENT") throw new Error(`Cannot parse ${codexHooksPath}: ${error.message}`); }
+    if (!codex || typeof codex !== "object" || Array.isArray(codex)) codex = {};
+    codex.hooks = buildGroupHooks(codex.hooks, frBin, [
+      { eventName: "SessionStart", matcher: "startup|clear|compact", sub: "session-start" },
+      { eventName: "UserPromptSubmit", matcher: "", sub: "prompt-submit" }
+    ]);
+    await writeJsonAtomic(codexHooksPath, codex);
+    modified.push(codexHooksPath);
+  }
 
   // 2. Claude Code (~/.claude/settings.json): SessionStart + PreCompact + UserPromptSubmit
-  const claudeSettingsPath = path.join(home, ".claude", "settings.json");
-  let claude = {};
-  try { claude = JSON.parse(await readFile(claudeSettingsPath, "utf8")); }
-  catch (error) { if (error.code !== "ENOENT") throw new Error(`Cannot parse ${claudeSettingsPath}: ${error.message}`); }
-  if (!claude || typeof claude !== "object" || Array.isArray(claude)) claude = {};
-  claude.hooks = buildGroupHooks(claude.hooks, frBin, [
-    { eventName: "SessionStart", matcher: "", sub: "session-start" },
-    { eventName: "PreCompact", matcher: "", sub: "session-start" },
-    { eventName: "UserPromptSubmit", matcher: "", sub: "prompt-submit" }
-  ]);
-  await writeJsonAtomic(claudeSettingsPath, claude);
-  modified.push(claudeSettingsPath);
+  if (present.has("claude")) {
+    claudeSettingsPath = path.join(home, ".claude", "settings.json");
+    let claude = {};
+    try { claude = JSON.parse(await readFile(claudeSettingsPath, "utf8")); }
+    catch (error) { if (error.code !== "ENOENT") throw new Error(`Cannot parse ${claudeSettingsPath}: ${error.message}`); }
+    if (!claude || typeof claude !== "object" || Array.isArray(claude)) claude = {};
+    claude.hooks = buildGroupHooks(claude.hooks, frBin, [
+      { eventName: "SessionStart", matcher: "", sub: "session-start" },
+      { eventName: "PreCompact", matcher: "", sub: "session-start" },
+      { eventName: "UserPromptSubmit", matcher: "", sub: "prompt-submit" }
+    ]);
+    await writeJsonAtomic(claudeSettingsPath, claude);
+    modified.push(claudeSettingsPath);
+  }
 
   // 3. Cursor (~/.cursor/hooks.json): sessionStart + preCompact + beforeSubmitPrompt
-  const cursorHooksPath = path.join(home, ".cursor", "hooks.json");
-  let cursor = { version: 1, hooks: {} };
-  try { cursor = JSON.parse(await readFile(cursorHooksPath, "utf8")); }
-  catch (error) { if (error.code !== "ENOENT") throw new Error(`Cannot parse ${cursorHooksPath}: ${error.message}`); }
-  if (!cursor || typeof cursor !== "object" || Array.isArray(cursor)) cursor = { version: 1, hooks: {} };
-  if (!cursor.version) cursor.version = 1;
-  const chooks = cursor.hooks && typeof cursor.hooks === "object" && !Array.isArray(cursor.hooks) ? { ...cursor.hooks } : {};
+  if (present.has("cursor")) {
+    cursorHooksPath = path.join(home, ".cursor", "hooks.json");
+    let cursor = { version: 1, hooks: {} };
+    try { cursor = JSON.parse(await readFile(cursorHooksPath, "utf8")); }
+    catch (error) { if (error.code !== "ENOENT") throw new Error(`Cannot parse ${cursorHooksPath}: ${error.message}`); }
+    if (!cursor || typeof cursor !== "object" || Array.isArray(cursor)) cursor = { version: 1, hooks: {} };
+    if (!cursor.version) cursor.version = 1;
+    const chooks = cursor.hooks && typeof cursor.hooks === "object" && !Array.isArray(cursor.hooks) ? { ...cursor.hooks } : {};
 
-  const isOurCursorEntry = (item) => {
-    const cmd = String(item?.command || "");
-    return cmd.includes(HOOK_MARKER) || cmd.includes(LEGACY_CURSOR_ONBOARDING);
-  };
-  for (const legacyEvent of ["beforeShellExecution", "beforeMCPExecution", "preToolUse"]) {
-    if (Array.isArray(chooks[legacyEvent])) {
-      const kept = chooks[legacyEvent].filter((item) => !isOurCursorEntry(item));
-      if (kept.length) chooks[legacyEvent] = kept;
-      else delete chooks[legacyEvent];
+    const isOurCursorEntry = (item) => {
+      const cmd = String(item?.command || "");
+      return cmd.includes(HOOK_MARKER) || cmd.includes(LEGACY_CURSOR_ONBOARDING);
+    };
+    for (const legacyEvent of ["beforeShellExecution", "beforeMCPExecution", "preToolUse"]) {
+      if (Array.isArray(chooks[legacyEvent])) {
+        const kept = chooks[legacyEvent].filter((item) => !isOurCursorEntry(item));
+        if (kept.length) chooks[legacyEvent] = kept;
+        else delete chooks[legacyEvent];
+      }
     }
+    const setCursorHook = (eventName, sub) => {
+      const prior = Array.isArray(chooks[eventName]) ? chooks[eventName].filter((item) => !isOurCursorEntry(item)) : [];
+      chooks[eventName] = [...prior, { command: `${quote(frBin)} _hook ${sub}` }];
+    };
+    setCursorHook("sessionStart", "session-start");
+    setCursorHook("preCompact", "session-start");
+    setCursorHook("beforeSubmitPrompt", "prompt-submit");
+    cursor.hooks = chooks;
+    await writeJsonAtomic(cursorHooksPath, cursor);
+    modified.push(cursorHooksPath);
   }
-  const setCursorHook = (eventName, sub) => {
-    const prior = Array.isArray(chooks[eventName]) ? chooks[eventName].filter((item) => !isOurCursorEntry(item)) : [];
-    chooks[eventName] = [...prior, { command: `${quote(frBin)} _hook ${sub}` }];
-  };
-  setCursorHook("sessionStart", "session-start");
-  setCursorHook("preCompact", "session-start");
-  setCursorHook("beforeSubmitPrompt", "prompt-submit");
-  cursor.hooks = chooks;
-  await writeJsonAtomic(cursorHooksPath, cursor);
-  modified.push(cursorHooksPath);
 
   // 4. Antigravity (~/.gemini/config/plugins/field-report/hooks.json + plugin.json)
-  const agyPluginDir = path.join(home, ".gemini", "config", "plugins", "field-report");
-  const agyHooksPath = path.join(agyPluginDir, "hooks.json");
-  let agy = {};
-  try { agy = JSON.parse(await readFile(agyHooksPath, "utf8")); }
-  catch (error) { if (error.code !== "ENOENT") throw new Error(`Cannot parse ${agyHooksPath}: ${error.message}`); }
-  if (!agy || typeof agy !== "object" || Array.isArray(agy)) agy = {};
-  agy["field-report"] = {
-    SessionStart: [{ type: "command", command: `${quote(frBin)} _hook session-start` }],
-    PreInvocation: [{ type: "command", command: `${quote(frBin)} _hook prompt-submit` }]
-  };
-  await writeJsonAtomic(agyHooksPath, agy);
-  modified.push(agyHooksPath);
+  if (present.has("agy")) {
+    const agyPluginDir = path.join(home, ".gemini", "config", "plugins", "field-report");
+    agyHooksPath = path.join(agyPluginDir, "hooks.json");
+    let agy = {};
+    try { agy = JSON.parse(await readFile(agyHooksPath, "utf8")); }
+    catch (error) { if (error.code !== "ENOENT") throw new Error(`Cannot parse ${agyHooksPath}: ${error.message}`); }
+    if (!agy || typeof agy !== "object" || Array.isArray(agy)) agy = {};
+    agy["field-report"] = {
+      SessionStart: [{ type: "command", command: `${quote(frBin)} _hook session-start` }],
+      PreInvocation: [{ type: "command", command: `${quote(frBin)} _hook prompt-submit` }]
+    };
+    await writeJsonAtomic(agyHooksPath, agy);
+    modified.push(agyHooksPath);
 
-  let agyPluginJsonPath = null;
-  if (repoRoot) {
-    const manifestSource = path.join(repoRoot, "plugin.json");
-    const hasManifest = await access(manifestSource).then(() => true, () => false);
-    if (hasManifest) {
-      agyPluginJsonPath = path.join(agyPluginDir, "plugin.json");
-      const manifest = JSON.parse(await readFile(manifestSource, "utf8"));
-      await writeJsonAtomic(agyPluginJsonPath, manifest);
-      modified.push(agyPluginJsonPath);
+    if (repoRoot) {
+      const manifestSource = path.join(repoRoot, "plugin.json");
+      const hasManifest = await access(manifestSource).then(() => true, () => false);
+      if (hasManifest) {
+        agyPluginJsonPath = path.join(agyPluginDir, "plugin.json");
+        const manifest = JSON.parse(await readFile(manifestSource, "utf8"));
+        await writeJsonAtomic(agyPluginJsonPath, manifest);
+        modified.push(agyPluginJsonPath);
+      }
     }
+    // Remove any legacy Antigravity static rules/AGENTS.md inside our own plugin dir (R3).
+    await rm(path.join(agyPluginDir, "rules"), { recursive: true, force: true }).catch(() => {});
   }
-  // Remove any legacy Antigravity static rules/AGENTS.md inside our own plugin dir (R3).
-  await rm(path.join(agyPluginDir, "rules"), { recursive: true, force: true }).catch(() => {});
 
   // 5. Devin CLI (~/.config/devin/config.json): SessionStart + PostCompaction + UserPromptSubmit
-  const devinDir = path.join(home, ".config", "devin");
-  const devinConfigPath = path.join(devinDir, "config.json");
-  let devin = {};
-  let devinMode = 0o600;
-  try {
-    const existingInfo = await stat(devinConfigPath);
-    devinMode = existingInfo.mode & 0o777;
-    devin = JSON.parse(await readFile(devinConfigPath, "utf8"));
-  } catch (error) {
-    if (error.code !== "ENOENT") throw new Error(`Cannot parse ${devinConfigPath}: ${error.message}`);
+  if (present.has("devin")) {
+    const devinDir = path.join(home, ".config", "devin");
+    devinConfigPath = path.join(devinDir, "config.json");
+    let devin = {};
+    let devinMode = 0o600;
+    try {
+      const existingInfo = await stat(devinConfigPath);
+      devinMode = existingInfo.mode & 0o777;
+      devin = JSON.parse(await readFile(devinConfigPath, "utf8"));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw new Error(`Cannot parse ${devinConfigPath}: ${error.message}`);
+    }
+    if (!devin || typeof devin !== "object" || Array.isArray(devin)) devin = {};
+    devin.hooks = buildGroupHooks(devin.hooks, frBin, [
+      { eventName: "SessionStart", matcher: "", sub: "session-start" },
+      { eventName: "PostCompaction", matcher: "", sub: "session-start" },
+      { eventName: "UserPromptSubmit", matcher: "", sub: "prompt-submit" }
+    ]);
+    await writeJsonAtomic(devinConfigPath, devin, { mode: devinMode });
+    modified.push(devinConfigPath);
   }
-  if (!devin || typeof devin !== "object" || Array.isArray(devin)) devin = {};
-  devin.hooks = buildGroupHooks(devin.hooks, frBin, [
-    { eventName: "SessionStart", matcher: "", sub: "session-start" },
-    { eventName: "PostCompaction", matcher: "", sub: "session-start" },
-    { eventName: "UserPromptSubmit", matcher: "", sub: "prompt-submit" }
-  ]);
-  await writeJsonAtomic(devinConfigPath, devin, { mode: devinMode });
-  modified.push(devinConfigPath);
 
   return {
+    installedHosts: [...present],
+    skipped,
     codexHooksPath,
     claudeSettingsPath,
     cursorHooksPath,

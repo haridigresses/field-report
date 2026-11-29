@@ -4,7 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { installHostHooks } from "../src/host-hooks.mjs";
-import { backupLegacyV2StateRoot, ensureZshenvPath, linkSkills, removeLegacyHostRules } from "../src/install.mjs";
+import {
+  backupLegacyV2StateRoot,
+  cleanupLegacyPreCommitHooks,
+  detectInstalledHosts,
+  ensureZshenvPath,
+  linkSkills,
+  removeLegacyHostRules,
+  removeLegacyOnboardingFiles
+} from "../src/install.mjs";
 import { quote } from "../src/machines.mjs";
 import { configPath } from "../src/seats.mjs";
 import { createStore, defaultStateRoot } from "../src/store.mjs";
@@ -37,9 +45,12 @@ const stateTarget = defaultStateRoot();
 const v2Backup = await backupLegacyV2StateRoot(stateTarget);
 const store = createStore(stateTarget);
 const state = await store.init();
-const skills = await linkSkills(root, home);
-const hooks = await installHostHooks({ frBin, repoRoot: root, home });
+const installedHosts = await detectInstalledHosts(home);
+const hooks = await installHostHooks({ frBin, repoRoot: root, home, installedHosts });
+const skills = await linkSkills(root, home, { hosts: installedHosts });
 const ruleCleanups = await removeLegacyHostRules(home);
+const removedOnboarding = await removeLegacyOnboardingFiles(home);
+const hookCleanups = await cleanupLegacyPreCommitHooks(await store.projects());
 const zshenvRes = await ensureZshenvPath(home);
 
 const seats = configPath();
@@ -57,6 +68,12 @@ const notices = [
 ];
 if (v2Backup.moved) {
   notices.push(`NOTICE: Moved legacy v2 workstream state aside: ${v2Backup.from} -> ${v2Backup.to}`);
+  if (v2Backup.copiedProjects.length) {
+    notices.push(`NOTICE: Preserved ${v2Backup.copiedProjects.length} registered project(s) into ${state}: ${v2Backup.copiedProjects.join(", ")}`);
+  }
+  for (const skipped of v2Backup.skippedProjects) {
+    notices.push(`NOTICE: Skipped v2 project ${skipped.id} (${skipped.reason})`);
+  }
 }
 if (zshenvRes.modified) {
   for (const item of zshenvRes.addedLines) {
@@ -68,9 +85,16 @@ for (const cleanup of ruleCleanups) {
     notices.push(`MODIFIED ${cleanup.file} (${cleanup.action}): ${snippet.replace(/\s+/g, " ").slice(0, 180)}`);
   }
 }
+for (const staleFile of removedOnboarding) {
+  notices.push(`MODIFIED ${staleFile}: removed stale legacy onboarding file`);
+}
+for (const item of hookCleanups) {
+  notices.push(`MODIFIED ${item.hook} (${item.projectId}): ${item.action}`);
+}
+const skippedNote = hooks.skipped.length ? ` (skipped absent hosts: ${hooks.skipped.join(", ")})` : "";
 notices.push(
-  `Host hooks configured (5 hosts): ${hooks.modified.join(", ")}`,
-  `Skill links (${skills.length}): ${skills.join(", ")}`,
+  `Host hooks configured (${hooks.installedHosts.length} installed host(s))${skippedNote}: ${hooks.modified.join(", ") || "none"}`,
+  `Skill links (${skills.length}): ${skills.join(", ") || "none"}`,
   `Canonical state: ${state}`,
   seatsNote,
   "Next: fr doctor"

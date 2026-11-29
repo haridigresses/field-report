@@ -141,36 +141,6 @@ export async function readMergeRules(repoRoot) {
   catch { return null; }
 }
 
-// Only plans already present on baseHead may be treated as authoritative BRR
-// context; candidate-authored plan files added/edited in the branch's own diff
-// (or arbitrary external files passed via --brr) never dominate USER CONTRACT.
-export async function detectRepoBrr(repoRoot, baseHead, changedFiles = []) {
-  if (!baseHead) return null;
-  const planFiles = changedFiles.filter((file) => /^docs\/plans\/.+\.md$/i.test(file));
-  for (let i = planFiles.length - 1; i >= 0; i -= 1) {
-    const candidate = planFiles[i];
-    try {
-      const content = (await run("git", ["show", `${baseHead}:${candidate}`], repoRoot)).trim();
-      if (content) return { source: `${candidate} @ ${baseHead.slice(0, 12)}`, text: content, authoritative: true };
-    } catch {}
-  }
-  return null;
-}
-
-export async function verifyBrrAtBaseHead(repoRoot, baseHead, filePath, fileText) {
-  if (!baseHead || !filePath) return { authoritative: false, source: filePath };
-  const rel = path.relative(repoRoot, path.resolve(filePath)).replaceAll(path.sep, "/");
-  if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
-    try {
-      const baseContent = await run("git", ["show", `${baseHead}:${rel}`], repoRoot);
-      if (baseContent.trim() === String(fileText || "").trim()) {
-        return { authoritative: true, source: `${rel} @ ${baseHead.slice(0, 12)}` };
-      }
-    } catch {}
-  }
-  return { authoritative: false, source: filePath };
-}
-
 export async function pullRequest(project, selector, cwd = process.cwd(), { ghBin = "gh" } = {}) {
   if (!selector) throw new Error("Branch or pull request number is required");
   const args = ["pr", "view", String(selector), "--json", "number,title,url,state,isDraft,headRefName,headRefOid,baseRefName,statusCheckRollup"];

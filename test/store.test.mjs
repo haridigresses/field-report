@@ -51,15 +51,14 @@ test("store manages projects, branch reviews, decisions, dispositions, briefs, a
   await assert.rejects(store.addBrief("sample", "feat/x", { kind: "mrr", role: "design", head: "a".repeat(40), baseHead: "b".repeat(40), model: "grok-4.6" }), /already recorded/);
   await assert.rejects(store.addReview("sample", "feat/x", { runId: b1.id, kind: "mrr", role: "design", head: "a".repeat(40), verdict: "GO", findings: [], unresolved: [] }), /recorded only once/);
 
-  // Dispositions forbid agent self-acceptance (F1 54948d7)
-  for (const forbidden of ["agent", "claude", "codex", "cursor", "agy", "devin", "owner", "builder"]) {
-    await assert.rejects(store.addDisposition("sample", "feat/x", { findingId: "F1", reason: "ok", actor: forbidden }), /must name the human/);
-  }
+  // L4: Dispositions require non-empty --actor (no agent-name blocklist, matching 1c0de7a)
+  await assert.rejects(store.addDisposition("sample", "feat/x", { findingId: "F1", reason: "ok", actor: "   " }), /Acceptance actor/);
   await assert.rejects(store.addDisposition("sample", "feat/x", { findingId: "F99", reason: "ok", actor: "hari" }, { validFindingIds: new Set(["F1", "F2"]) }), /Unknown MRR finding F99/);
   const disp = await store.addDisposition("sample", "feat/x", { findingId: "F1", reason: "Accepted edge", actor: "hari" }, { validFindingIds: new Set(["F1", "F2"]) });
   assert.equal(disp.actor, "hari");
+  assert.equal("saveReport" in store, false, "L4: reports/*.md dropped");
 
-  // R12: removeProject preserves stored branch records unless withReviews: true is passed
+  // R12 & L6: removeProject refuses when branches OR captured prompts exist unless withReviews: true is passed
   await assert.rejects(store.removeProject("sample"), /has 1 reviewed branch \(feat\/x\).*Pass --with-reviews to confirm/);
   await assert.rejects(store.removeProject("sample", { withReviews: true, expectedBranches: 0 }), /now has 1 reviewed branches, not 0/);
 
@@ -68,8 +67,15 @@ test("store manages projects, branch reviews, decisions, dispositions, briefs, a
   await assert.rejects(store.reviews("sample", "feat/x"), /Corrupt JSONL record/);
 
   const removed = await store.removeProject("sample", { withReviews: true, expectedBranches: 1 });
-  assert.deepEqual(removed, { project: "sample", branches: ["feat/x"] });
+  assert.deepEqual(removed, { project: "sample", branches: ["feat/x"], promptSessions: 0 });
   await assert.rejects(store.project("sample"), /Unknown project/);
+
+  // L6: project with captured prompts (and 0 reviewed branches) also requires --with-reviews
+  await store.saveProject({ id: "prompts-only", label: "Prompts Only", repoPath: path.join(root, "subrepo") });
+  await store.appendPrompt("prompts-only", { host: "claude", sessionId: "sess-1", prompt: "hello" });
+  await assert.rejects(store.removeProject("prompts-only"), /has 1 captured prompt session.*Pass --with-reviews to confirm/);
+  const removedPrompts = await store.removeProject("prompts-only", { withReviews: true });
+  assert.deepEqual(removedPrompts, { project: "prompts-only", branches: [], promptSessions: 1 });
 });
 
 test("prompt store prunes session files older than 14 days under lock", async (t) => {

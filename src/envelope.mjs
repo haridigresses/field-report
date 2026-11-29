@@ -72,11 +72,15 @@ export function parseEnvelope(text) {
   return successfulClaudeResult(value) || successfulCursorResult(value) || successfulAgyResult(value) || value;
 }
 
-export function normalizeReview(input, brief, reviewerId = null) {
+export function normalizeReview(input, brief, defaultReviewerId = null, { explicitReviewerId = null } = {}) {
   if (!isObject(input) || !brief) return input;
   const next = { ...input };
   if (next.delegationId && !next.runId) next.runId = next.delegationId;
   delete next.delegationId;
+  if (next.reviewerTaskId && !next.reviewerId) next.reviewerId = next.reviewerTaskId;
+  delete next.reviewerTaskId;
+  delete next.intentSummary;
+
   const identity = {
     runId: brief.id,
     kind: brief.kind,
@@ -87,16 +91,20 @@ export function normalizeReview(input, brief, reviewerId = null) {
     model: brief.model,
     route: brief.route,
     ...(brief.kind === "crr" && brief.tree ? { tree: brief.tree } : {}),
-    ...(reviewerId ? { reviewerId } : {})
+    ...(explicitReviewerId ? { reviewerId: explicitReviewerId } : {})
   };
   for (const [key, value] of Object.entries(identity)) {
     if (Object.hasOwn(next, key) && next[key] != null && next[key] !== value) throw new Error(`Review ${key} (${next[key]}) conflicts with brief (${value})`);
     next[key] = value;
   }
+  if (!String(next.reviewerId || "").trim() && defaultReviewerId) {
+    next.reviewerId = defaultReviewerId;
+  } else if (typeof next.reviewerId === "string") {
+    next.reviewerId = next.reviewerId.trim();
+  }
   if (brief.seatModels) next.seatModels = [...brief.seatModels];
   if (Object.hasOwn(next, "findings")) next.findings = stringList(next.findings, "findings");
   if (Object.hasOwn(next, "unresolved")) next.unresolved = stringList(next.unresolved, "unresolved");
   if (Object.hasOwn(next, "questions")) next.questions = stringList(next.questions, "questions");
-  if (typeof next.intentSummary === "string") next.intentSummary = next.intentSummary.trim();
   return next;
 }

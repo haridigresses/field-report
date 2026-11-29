@@ -108,3 +108,41 @@ All 5 local hosts get skill symlinks (`field-report`, `brr`, `fr-grill-me`, `fr-
 - **`49f3fee`:** Keep tightened model fallback (start/auth failure only), read-only 5-host `fr doctor` audit (checking `R3` table + `R4` `PATH`/alias/Codex-trust warnings), and loud `~/.zshenv` `PATH` setup (`R4`). **Drop** `.zshrc`/`.bashrc` rewriting, `pre-commit` CRR hook, `rules/AGENTS.md`, and `bin/fr-gh.mjs`.
 - **`19765e1`:** **Drop** `detectShellHarnessViolation`, merge blocks, and `"Never waive..."`; **keep** the `SKILL.md` / `docs/fr-workflow.md` rule never to dismiss red CI as baseline without reading `gh run view --log-failed`.
 - **`5fe9ac3` (Battlefield UI):** **Defer to PR 2** after PR 1 merges.
+
+---
+
+## Round 2 Cold-Audit & MRR Resolutions (Confirmed by User)
+
+Everything below remains strictly subject to **`R1` ("The user's word always rules" — explicit user instructions override any behavioral default)**.
+
+### Locked Fixes (`L1`–`L8`)
+- **`L1` (Old `.git/hooks/pre-commit` cleanup on install — Audit §1):** Post-merge install (`scripts/install.mjs` / `fr init --host-hooks`) removes FR-managed `.git/hooks/pre-commit` files in registered repositories and restores `.field-report-preserved` if present (`1c0de7a:src/hooks.mjs:69`), printing loudly what changed. Do **not** add an exit-0 `gate checkout` / `gate commit` stub in `bin/fr.mjs` (git worktrees share the common hooks directory).
+- **`L2` (Preserve `projects/*.json` across v2 state cutover — Audit §3.7 & `correctness` Q1):** When moving a v2 `~/.local/state/field-report` directory aside to `~/.local/state/field-report-v2-backup-<YYYYMMDD>`, copy existing `projects/*.json` whose `repoPath` exists on disk into the fresh state root (deduping duplicate `repoPath` / common git dir entries per `C2`) with a loud stdout notice.
+- **`L3` (Host hooks only for installed hosts + stale `host-onboarding.md` cleanup — `intent` Q1–Q3):**
+  - Only write host hook configs (`~/.codex/hooks.json`, `~/.cursor/hooks.json`, `~/.config/devin/config.json`, `~/.gemini/config/plugins/field-report/hooks.json`, `~/.claude/settings.json`) for hosts actually installed/present on the machine (do not create empty config dirs for absent hosts).
+  - Remove both bulleted and unbulleted legacy `For repository delivery work, read .../field-report/host-onboarding.md...` lines when cleaning `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`.
+  - Remove or move aside stale `~/.local/share/field-report/host-onboarding.md` and `~/.local/share/field-report/cursor-onboarding.py` on install with a loud stdout notice.
+- **`L4` (Drop unapproved `F1` carryovers — Audit §2.1, §2.2, §2.5):**
+  - Drop required `intentSummary` from `intent` envelope validation and `"Intent Playback"` from gate output.
+  - Drop saved `reports/*.md` (`renderFieldReportMarkdown`, `store.saveReport`).
+  - Drop the `--actor` agent-name blocklist on `fr accept` (require non-empty `--actor` only, matching `1c0de7a`).
+- **`L5` (`--brr` plan docs — Audit §2.3):** Drop `detectRepoBrr` automatic `docs/plans/*.md` detection and the `"SIGNED-OFF BRR PLAN"` label. Include plan docs only when `--brr <path>` is explicitly passed, labelled as context (`"Plan document (--brr — context, not hook-verified user words)"`).
+- **`L6` (CRR openness, full `rawSource`, narrow fallback, prompt count in `removeProject` — Audit §2.4, §2.8, §2.9, §3.6):**
+  - Restore `1c0de7a`'s open CRR model rule (accept any model on CRR) and `1c0de7a:docs/fr-workflow.md:20` guidance (*`"Launch 1–2 fresh subagents. Prefer local models; use cloud only if local cannot produce an envelope."`*).
+  - Retain full `rawSource` reviewer text without `.slice(0, 100_000)` truncation (`1c0de7a` parity).
+  - Narrow `R9` CLI fallback strictly to genuine spawn/missing-binary failures (`ENOENT`, exit codes `126`/`127`) or explicit pre-run authentication/billing rejection before review execution — never mid-run crashes that happen to mention words like `token` or `not found`.
+  - Count `prompts/<id>/` in `fr project remove` so projects with captured prompts also require `--with-reviews` before deletion (`R12`).
+- **`L7` (`fr doctor` warnings — Audit §2.7):** Downgrade `disableAllHooks: true` and disabled Antigravity plugin checks in `fr doctor` from hard failures to read-only warnings (`R4`).
+- **`L8` (`brr` skill description — Audit §2.11e):** Restore `"not for a single PR"` in `skills/brr/SKILL.md` YAML `description`; keep audit/architecture review triggers in `skills/field-report/SKILL.md` (or separate without dropping `"not for a single PR"`).
+
+### Confirmed One-Line Rulings (`C1`–`C10`)
+- **`C1` (Audit §3.1 — Reviewer independence):** **Restore light independence:** `fr gate open` requires 3 distinct reviewer IDs across the 3 seats (`1c0de7a:src/policy.mjs:221-222`), and `SKILL.md` / `docs/fr-workflow.md` state that the owner never reviews their own branch (`1c0de7a:docs/fr-workflow.md:22,30`).
+- **`C2` (Audit §2.6 — `assertUniqueRepo`):** **Accept**, deduping duplicate v2 `projects/*.json` entries sharing the same repo when copying projects across the v2 cutover (`L2`).
+- **`C3` (Audit §2.10 — Calm PR review-thread wording):** **Approved now** (recorded as approved in this round, not attributed as earlier verbatim user wording; subject to `R1` user override): resolve fixed bot threads silently, reply at most once to human threads and leave for the human to resolve, and never post `@bot` triggers unless the user asks.
+- **`C4` (Audit §2.11a — Version `0.3.0` + `plugin.json`):** **Accept.**
+- **`C5` (Audit §2.11b — `fr init --host-hooks` & `FIELD_REPORT_HOME` / `FIELD_REPORT_FR_BIN`):** **Accept.**
+- **`C6` (Audit §2.11c — `fr mrr --all` & `fr workflow owner`):** **Accept** (all behavioral rules remain subject to `R1` user override).
+- **`C7` (Audit §2.11d — `fr-devin-review` workspace `.mcp.json` / `.devin/`):** **Revert hard refusal -> warn/note only**, matching `fr-cursor-review` (`1c0de7a:docs/fr-workflow.md:31`).
+- **`C8` (Audit §3.2 — Removing workstream `--claim` / `--outcome`):** **Accept**; adjust TRR prompt's `"Claim is context"` (`1c0de7a:docs/fr-workflow.md:52`) to `"Branch and commit messages are context, not a product contract"`.
+- **`C9` (Audit §3.3 — Removing workstream CRUD/status/events & `fr context` -> `fr status`):** **Accept**, and restore `1c0de7a:bin/fr.mjs:325`'s closing reminder line on `fr status` (adapted for branch-keyed `fr` and `R1`).
+- **`C10` (Audit §3.4 & §3.5 — Deleting `repo-coordinator` / `workstream-orchestrator` skills & `fr review bind`):** **Accept.**

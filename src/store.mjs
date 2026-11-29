@@ -7,7 +7,7 @@ import { gitCommonDir } from "./repository.mjs";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const DEFAULT_ROOT = path.join(os.homedir(), ".local", "state", "field-report");
 const CONTROL = /[\u0000-\u001f\u007f]/;
-const BRANCH_RECORD_FOLDERS = ["branches", "dispositions", "decisions", "reports", "briefs"];
+const BRANCH_RECORD_FOLDERS = ["branches", "dispositions", "decisions", "briefs"];
 
 function requiredString(value, label, max = 1200) {
   const text = String(value || "").trim();
@@ -41,19 +41,12 @@ async function readJson(file, fallback = undefined) {
   catch (error) { if (error.code === "ENOENT" && fallback !== undefined) return fallback; throw error; }
 }
 
-async function writeJson(file, value) {
-  await mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.${randomUUID()}.next`;
-  await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  await rename(temporary, file);
-}
-
-async function writeTextAtomic(file, text) {
-  await mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.${randomUUID()}.next`;
-  await writeFile(temporary, text, { mode: 0o600 });
-  await rename(temporary, file);
-}
+  async function writeJson(file, value) {
+    await mkdir(path.dirname(file), { recursive: true });
+    const temporary = `${file}.${process.pid}.${randomUUID()}.next`;
+    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+    await rename(temporary, file);
+  }
 
 const SERVICE_NAMES = { github: "GitHub", linear: "Linear", notion: "Notion", ref: "Ref" };
 export const TODO_SERVICES = ["github", "linear", "notion", "ref"];
@@ -97,7 +90,7 @@ export function createStore(root = defaultStateRoot()) {
   const lock = path.join(root, ".write-lock");
 
   async function init() {
-    await Promise.all(["projects", "branches", "dispositions", "decisions", "prompts", "reports", "briefs"].map((entry) => mkdir(path.join(root, entry), { recursive: true })));
+    await Promise.all(["projects", "branches", "dispositions", "decisions", "prompts", "briefs"].map((entry) => mkdir(path.join(root, entry), { recursive: true })));
     const configFile = path.join(root, "config.json");
     try { await readFile(configFile); }
     catch (error) { if (error.code !== "ENOENT") throw error; await writeJson(configFile, { schemaVersion: 3, createdAt: new Date().toISOString() }); }
@@ -307,16 +300,11 @@ export function createStore(root = defaultStateRoot()) {
     });
   }
 
-  const FORBIDDEN_ACCEPT_ACTORS = new Set(["agent", "assistant", "claude", "codex", "cursor", "agy", "devin", "owner", "builder"]);
-
   async function addDisposition(projectId, branch, value, { validFindingIds = null } = {}) {
     const targetProject = await project(projectId);
     const branchName = requiredString(branch, "Branch", 300);
     const findingId = requiredString(value.findingId, "Finding ID", 20).toUpperCase();
     const actor = requiredString(value.actor, "Acceptance actor (--actor)", 200);
-    if (FORBIDDEN_ACCEPT_ACTORS.has(actor.toLowerCase())) {
-      throw new Error(`Acceptance actor '${actor}' must name the human who accepted ${findingId}, not an agent`);
-    }
     const disposition = {
       id: randomUUID(),
       projectId: targetProject.id,
@@ -407,26 +395,14 @@ export function createStore(root = defaultStateRoot()) {
     return summaries.sort((a, b) => String(b.lastTs).localeCompare(String(a.lastTs)));
   }
 
-  async function saveReport(projectId, branch, markdown) {
-    const file = branchFile("reports", projectId, branch, "md");
-    await writeTextAtomic(file, `${String(markdown).trim()}\n`);
-    return file;
-  }
-
-  async function readReport(projectId, branch) {
-    try { return await readFile(branchFile("reports", projectId, branch, "md"), "utf8"); }
-    catch (error) { if (error.code === "ENOENT") return null; throw error; }
-  }
-
   async function trackedBranches(projectId) {
     const pid = id(projectId, "Project ID");
     const found = new Set();
     for (const folder of BRANCH_RECORD_FOLDERS) {
-      const ext = folder === "reports" ? ".md" : ".jsonl";
       try {
         const files = await readdir(path.join(root, folder, pid));
         for (const file of files) {
-          if (file.endsWith(ext)) found.add(decodeBranchKey(file.slice(0, -ext.length)));
+          if (file.endsWith(".jsonl")) found.add(decodeBranchKey(file.slice(0, -".jsonl".length)));
         }
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
@@ -435,23 +411,41 @@ export function createStore(root = defaultStateRoot()) {
     return [...found].sort();
   }
 
-  // Removing a project deletes its project record; stored branch reviews/decisions
-  // are preserved unless --with-reviews (withReviews: true) is passed.
-  async function removeProject(projectId, { withReviews = false, expectedBranches = null } = {}) {
+  async function trackedPromptSessionCount(projectId) {
+    const pid = id(projectId, "Project ID");
+    try {
+      const files = await readdir(path.join(root, "prompts", pid));
+      return files.filter((file) => file.endsWith(".jsonl")).length;
+    } catch (error) {
+      if (error.code === "ENOENT") return 0;
+      throw error;
+    }
+  }
+
+  // Removing a project refuses when stored branch records or captured prompts
+  // exist unless --with-reviews (withReviews: true) is passed (R12, L6).
+  async function removeProject(projectId, { withReviews = false, expectedBranches = null, expectedPromptSessions = null } = {}) {
     const target = await project(projectId);
     return locked(async () => {
       const branches = await trackedBranches(target.id);
+      const promptSessions = await trackedPromptSessionCount(target.id);
       if (expectedBranches != null && expectedBranches !== branches.length) {
         throw new Error(`Project ${target.id} now has ${branches.length} reviewed branches, not ${expectedBranches}; reload and confirm again`);
       }
-      if (branches.length && !withReviews) {
-        throw new Error(`Project ${target.id} has ${branches.length} reviewed branch${branches.length === 1 ? "" : "es"} (${branches.join(", ")}); removing it also deletes its review records. Pass --with-reviews to confirm.`);
+      if (expectedPromptSessions != null && expectedPromptSessions !== promptSessions) {
+        throw new Error(`Project ${target.id} now has ${promptSessions} captured prompt sessions, not ${expectedPromptSessions}; reload and confirm again`);
+      }
+      if ((branches.length || promptSessions > 0) && !withReviews) {
+        const parts = [];
+        if (branches.length) parts.push(`${branches.length} reviewed branch${branches.length === 1 ? "" : "es"} (${branches.join(", ")})`);
+        if (promptSessions > 0) parts.push(`${promptSessions} captured prompt session${promptSessions === 1 ? "" : "s"}`);
+        throw new Error(`Project ${target.id} has ${parts.join(" and ")}; removing it also deletes its stored records. Pass --with-reviews to confirm.`);
       }
       for (const folder of [...BRANCH_RECORD_FOLDERS, "prompts"]) {
         await rm(path.join(root, folder, target.id), { recursive: true, force: true });
       }
       await rm(path.join(root, "projects", `${target.id}.json`), { force: true });
-      return { project: target.id, branches };
+      return { project: target.id, branches, promptSessions };
     });
   }
 
@@ -474,8 +468,7 @@ export function createStore(root = defaultStateRoot()) {
     appendPrompt,
     prompts,
     promptSessions,
-    saveReport,
-    readReport,
-    trackedBranches
+    trackedBranches,
+    trackedPromptSessionCount
   };
 }

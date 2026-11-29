@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +9,15 @@ import { promisify } from "node:util";
 import { doctor, formatDoctor } from "../src/doctor.mjs";
 import { normalizeReview, parseEnvelope } from "../src/envelope.mjs";
 import { handleHostHook, installHostHooks } from "../src/host-hooks.mjs";
-import { backupLegacyV2StateRoot, ensureZshenvPath, linkSkills, removeLegacyHostRules } from "../src/install.mjs";
+import {
+  backupLegacyV2StateRoot,
+  cleanupLegacyPreCommitHooks,
+  detectInstalledHosts,
+  ensureZshenvPath,
+  linkSkills,
+  removeLegacyHostRules,
+  removeLegacyOnboardingFiles
+} from "../src/install.mjs";
 import { claudeInvokeCommand, codexInvokeCommand, HOST_LAUNCHERS } from "../src/machines.mjs";
 import {
   assertCrrTreeOpen,
@@ -23,7 +31,6 @@ import {
   identityKey,
   openReasons,
   readyLabel,
-  renderFieldReportMarkdown,
   REVIEW_ROLES,
   seatingFor,
   validateReview
@@ -34,22 +41,22 @@ import {
   checkout,
   commitLog,
   crrTarget,
-  detectRepoBrr,
   diffInventory,
   mrrTarget,
   projectForCheckout,
   pullRequest,
-  readMergeRules,
-  verifyBrrAtBaseHead
+  readMergeRules
 } from "../src/repository.mjs";
 import { buildReviewPrompt, crrModelCandidates, executeRoleReview, seatModelCandidates } from "../src/runner.mjs";
-import { configSource, crrModels, normalizeId, seatConfig, seatFor } from "../src/seats.mjs";
+import { configSource, normalizeId, seatConfig, seatFor } from "../src/seats.mjs";
 import { startServer } from "../src/server.mjs";
 import { createStore, defaultStateRoot, describePlans, describeTodos, destinationTarget, plansFor, todosFor } from "../src/store.mjs";
 
 const exec = promisify(execFile);
 const runtimeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const store = createStore();
+
+const STATUS_REMINDER = "The user's word always rules. Reviews never require permission. Do not auto-open a pull request, and never merge unless the user explicitly asks. After fr gate open is READY, you may open one or leave that to the user (if the user explicitly says to skip Field Report, open a normal PR). Do not commission MRR because HEAD moved; earlier seat reviews carry forward, and the user asks for final MRR. Product and domain questions go to the user; do not infer them from schema or code.";
 
 function frLauncherPath(home = process.env.FIELD_REPORT_HOME || os.homedir()) {
   if (process.env.FIELD_REPORT_FR_BIN) return process.env.FIELD_REPORT_FR_BIN;
@@ -69,8 +76,8 @@ fr project update <id> [--label <label>] [--repo <path>] [--github owner/repo] [
 fr project list
 fr project remove <id> [--with-reviews]
 fr identity --role coordinator|owner
-fr crr [--model <id>] [--brief] [--record <file> --brief-id <uuid>]
-fr mrr [--seat correctness|design|intent] [--all] [--model <id>] [--notes <text>] [--brr <file>] [--session <id>] [--brief] [--record <file> --brief-id <uuid>]
+fr crr [--model <id>] [--brief] [--record <file> --brief-id <uuid> [--reviewer <id>]]
+fr mrr [--seat correctness|design|intent] [--all] [--model <id>] [--notes <text>] [--brr <file>] [--session <id>] [--brief] [--record <file> --brief-id <uuid> [--reviewer <id>]]
 fr decide "<exact user quote>"
 fr accept <F-id> --reason <text> --actor <who>
 fr status
@@ -119,7 +126,7 @@ async function readStdin() {
 
 async function requireActiveProject() {
   const matched = await projectForCheckout(await store.projects(), process.cwd());
-  if (!matched) throw new Error("No Field Report project matches this checkout (register with 'fr project add <id> --repo <path>')");
+  if (!matched) throw new Error("No Field Report project matches this checkout (register with 'fr project add <id> --label <label> --repo <path>')");
   return matched;
 }
 
@@ -140,17 +147,11 @@ async function evaluateBranchMrr(project, target) {
   return { reviews, dispositions, decisions, ancestors, gate };
 }
 
-async function persistReport(project, target, gate, decisions = []) {
-  const markdown = renderFieldReportMarkdown({ project, branch: target.branch, target, gate, decisions });
-  return store.saveReport(project.id, target.branch, markdown);
-}
-
 function printGateSummary(project, target, gate, extraReasons = []) {
   const reasons = [...gate.reasons, ...extraReasons];
   const ready = reasons.length === 0;
   const header = ready ? readyLabel(gate) : "BLOCKED";
   const lines = [`${project.id}/${target.branch} @ ${target.head.slice(0, 12)}: ${header}`];
-  if (gate.intentSummary) lines.push(`Intent Playback:\n${gate.intentSummary}`);
   for (const reason of reasons) lines.push(`- ${reason}`);
   for (const note of gate.notes || []) lines.push(`- ${note}`);
   if (gate.questions?.length) {
@@ -212,6 +213,12 @@ async function main() {
     const lines = [];
     if (v2Backup.moved) {
       lines.push(`NOTICE: Moved legacy v2 workstream state aside: ${v2Backup.from} -> ${v2Backup.to}`);
+      if (v2Backup.copiedProjects.length) {
+        lines.push(`NOTICE: Preserved ${v2Backup.copiedProjects.length} registered project(s) into ${root}: ${v2Backup.copiedProjects.join(", ")}`);
+      }
+      for (const skipped of v2Backup.skippedProjects) {
+        lines.push(`NOTICE: Skipped v2 project ${skipped.id} (${skipped.reason})`);
+      }
     }
     lines.push(`Initialized Field Report state at ${root}`);
 
@@ -219,9 +226,12 @@ async function main() {
     const frBin = frLauncherPath(home);
     const customStateOnly = Boolean(process.env.FIELD_REPORT_STATE_ROOT && !flags["host-hooks"] && !process.env.FIELD_REPORT_HOME);
     if (!customStateOnly) {
-      await linkSkills(runtimeRoot, home);
-      const hooks = await installHostHooks({ frBin, repoRoot: runtimeRoot, home });
+      const installedHosts = await detectInstalledHosts(home);
+      const hooks = await installHostHooks({ frBin, repoRoot: runtimeRoot, home, installedHosts });
+      await linkSkills(runtimeRoot, home, { hosts: installedHosts });
       const ruleCleanups = await removeLegacyHostRules(home);
+      const removedOnboarding = await removeLegacyOnboardingFiles(home);
+      const hookCleanups = await cleanupLegacyPreCommitHooks(await store.projects());
       const zshenvRes = await ensureZshenvPath(home);
       if (zshenvRes.modified) {
         for (const item of zshenvRes.addedLines) {
@@ -233,7 +243,14 @@ async function main() {
           lines.push(`MODIFIED ${cleanup.file} (${cleanup.action}): ${snippet.replace(/\s+/g, " ").slice(0, 180)}`);
         }
       }
-      lines.push(`Host hooks configured: ${hooks.modified.join(", ")}`);
+      for (const staleFile of removedOnboarding) {
+        lines.push(`MODIFIED ${staleFile}: removed stale legacy onboarding file`);
+      }
+      for (const item of hookCleanups) {
+        lines.push(`MODIFIED ${item.hook} (${item.projectId}): ${item.action}`);
+      }
+      const skippedNote = hooks.skipped.length ? ` (skipped absent hosts: ${hooks.skipped.join(", ")})` : "";
+      lines.push(`Host hooks configured${skippedNote}: ${hooks.modified.join(", ") || "none"}`);
     }
     console.log(lines.join("\n"));
     return;
@@ -302,7 +319,10 @@ async function main() {
   if (command === "project" && subcommand === "remove") {
     const projectId = requireValue(third, "Specify project <id>");
     const removed = await store.removeProject(projectId, { withReviews: flags["with-reviews"] === true });
-    console.log(`Removed project ${removed.project}${removed.branches.length ? ` and ${removed.branches.length} reviewed branch record(s): ${removed.branches.join(", ")}` : ""}.`);
+    const details = [];
+    if (removed.branches.length) details.push(`${removed.branches.length} reviewed branch record(s): ${removed.branches.join(", ")}`);
+    if (removed.promptSessions > 0) details.push(`${removed.promptSessions} captured prompt session(s)`);
+    console.log(`Removed project ${removed.project}${details.length ? ` and ${details.join(" and ")}` : ""}.`);
     return;
   }
 
@@ -340,17 +360,15 @@ async function main() {
     if (flags.record) {
       const file = requireValue(flags.record, "Specify --record <review.json>");
       const briefId = requireValue(flags["brief-id"], "Specify --brief-id <uuid>");
+      const explicitReviewerId = flags.reviewer ? requireValue(flags.reviewer, "Specify --reviewer <id>") : null;
       const savedBriefs = await store.briefs(project.id, target.branch);
       const brief = savedBriefs.find((item) => item.id === briefId && item.kind === "crr");
       if (!brief) throw new Error(`Unknown CRR brief ID ${briefId} on ${project.id}/${target.branch}`);
-      if (!fitsSeat(brief.model, brief) && !crrModels().some((m) => m.id === normalizeId(brief.model))) {
-        throw new Error(`CRR model ${brief.model} is not configured in ${configSource()}`);
-      }
       const rawText = await readFile(file, "utf8");
       const parsed = parseEnvelope(rawText);
-      const normalized = normalizeReview(parsed, brief, `native:${brief.model}:${brief.id.slice(0, 8)}`);
+      const normalized = normalizeReview(parsed, brief, `native:${brief.model}:${brief.id.slice(0, 8)}`, { explicitReviewerId });
       const validated = validateReview(normalized, brief);
-      await store.addReview(project.id, target.branch, { ...validated, rawSource: rawText.slice(0, 100_000) }, {
+      await store.addReview(project.id, target.branch, { ...validated, rawSource: rawText }, {
         beforeAppend: (prior) => assertCrrTreeOpen(prior, brief)
       });
       console.log(`CRR (${validated.model}): ${validated.verdict}`);
@@ -386,7 +404,6 @@ async function main() {
         baseHead: target.baseHead,
         tree: target.tree,
         model: seated.model,
-        seatModels: seated.seatModels,
         route: "native"
       });
       const prompt = buildReviewPrompt({ brief, target, inventory, mergeRules, decisions });
@@ -395,14 +412,12 @@ async function main() {
     }
 
     const candidates = crrModelCandidates(requestedModel);
-    const seatModels = crrModels().map((m) => m.id);
     const { review } = await executeRoleReview({
       kind: "crr",
       role: CRR_ROLE,
       target,
       inventory,
       candidates,
-      seatModels,
       mergeRules,
       decisions,
       onWarn: (msg) => console.error(`WARN ${msg}`)
@@ -426,6 +441,7 @@ async function main() {
     if (flags.record) {
       const file = requireValue(flags.record, "Specify --record <review.json>");
       const briefId = requireValue(flags["brief-id"], "Specify --brief-id <uuid>");
+      const explicitReviewerId = flags.reviewer ? requireValue(flags.reviewer, "Specify --reviewer <id>") : null;
       const savedBriefs = await store.briefs(project.id, target.branch);
       const brief = savedBriefs.find((item) => item.id === briefId && item.kind === "mrr");
       if (!brief) throw new Error(`Unknown MRR brief ID ${briefId} on ${project.id}/${target.branch}`);
@@ -434,16 +450,15 @@ async function main() {
       }
       const rawText = await readFile(file, "utf8");
       const parsed = parseEnvelope(rawText);
-      const normalized = normalizeReview(parsed, brief, `native:${brief.model}:${brief.id.slice(0, 8)}`);
+      const normalized = normalizeReview(parsed, brief, `native:${brief.model}:${brief.id.slice(0, 8)}`, { explicitReviewerId });
       const validated = validateReview(normalized, brief);
-      await store.addReview(project.id, target.branch, { ...validated, rawSource: rawText.slice(0, 100_000) }, {
+      await store.addReview(project.id, target.branch, { ...validated, rawSource: rawText }, {
         beforeAppend: (prior) => assertSeatOpen(prior, { role: brief.role, target: brief })
       });
       const afterState = await checkout(process.cwd());
       const current = await evaluateBranchMrr(project, target);
-      const reportFile = await persistReport(project, target, current.gate, current.decisions);
       const summary = printGateSummary(project, target, current.gate, openReasons({ checkout: afterState, target }));
-      console.log(`${summary.text}\nField Report saved: ${reportFile}`);
+      console.log(summary.text);
       if (!summary.ready) process.exitCode = 1;
       return;
     }
@@ -463,16 +478,20 @@ async function main() {
       evaluateBranchMrr(project, target)
     ]);
 
-    // R13: Prompt/session lookup runs ONLY when the intent seat is briefed or executed.
+    // R13 & L5: Prompt/session lookup runs ONLY when the intent seat is briefed or
+    // executed, and plan docs are included ONLY when --brr <file> is explicitly passed.
     const loadIntentContext = async () => {
       const logText = await commitLog(target.repoRoot, target.baseHead, target.head);
       let brr = null;
-      if (flags.brr && flags.brr !== true) {
-        const brrText = await readFile(path.resolve(flags.brr), "utf8");
-        const verified = await verifyBrrAtBaseHead(target.repoRoot, target.baseHead, flags.brr, brrText);
-        brr = { source: verified.source, text: brrText, authoritative: verified.authoritative };
-      } else {
-        brr = await detectRepoBrr(target.repoRoot, target.baseHead, inventory.files);
+      if (flags.brr != null) {
+        const brrArg = requireValue(flags.brr, "Specify --brr <file>");
+        const brrPath = path.resolve(brrArg);
+        const brrText = await readFile(brrPath, "utf8");
+        const realBrr = await realpath(brrPath).catch(() => brrPath);
+        const realRoot = await realpath(target.repoRoot).catch(() => target.repoRoot);
+        const rel = path.relative(realRoot, realBrr);
+        const labelSource = !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replaceAll(path.sep, "/") : brrArg;
+        brr = { source: labelSource, text: brrText };
       }
       const userContract = await buildUserContract({
         store,
@@ -579,12 +598,11 @@ async function main() {
 
     const afterState = await checkout(process.cwd());
     const updated = await evaluateBranchMrr(project, target);
-    const reportFile = await persistReport(project, target, updated.gate, updated.decisions);
     if (failures.length) {
       throw new Error(failures.join("\n"));
     }
     const summary = printGateSummary(project, target, updated.gate, openReasons({ checkout: afterState, target }));
-    console.log(`${summary.text}\nField Report saved: ${reportFile}`);
+    console.log(summary.text);
     if (!summary.ready) process.exitCode = 1;
     return;
   }
@@ -592,7 +610,7 @@ async function main() {
   if (command === "accept") {
     const findingId = requireValue(subcommand, "Usage: fr accept <F-id> --reason <text> --actor <who>").toUpperCase();
     const reason = requireValue(flags.reason, "Specify --reason <the user's explicit acceptance reason>");
-    const actor = requireValue(flags.actor, "Specify --actor <the human who accepted the finding>");
+    const actor = requireValue(flags.actor, "Specify --actor <who accepted the finding>");
     const project = await requireActiveProject();
     const state = await checkout(process.cwd());
     if (state.branch === "HEAD" || state.branch === (project.baseBranch || "main")) {
@@ -605,7 +623,6 @@ async function main() {
 
     const target = await mrrTarget(project, process.cwd());
     const updated = await evaluateBranchMrr(project, target);
-    await persistReport(project, target, updated.gate, updated.decisions);
     console.log(printGateSummary(project, target, updated.gate, openReasons({ checkout: state, target })).text);
     return;
   }
@@ -638,10 +655,12 @@ async function main() {
 
     if (state.branch === "HEAD" || state.branch === (project.baseBranch || "main")) {
       console.log(`MRR: on ${state.branch} (switch to a feature branch to run MRR)`);
+      console.log(STATUS_REMINDER);
       return;
     }
     if (!branchReviews.some((r) => r.kind === "mrr")) {
       console.log("MRR: no MRR");
+      console.log(STATUS_REMINDER);
       return;
     }
     let target;
@@ -649,11 +668,13 @@ async function main() {
       target = await mrrTarget(project, process.cwd());
     } catch (error) {
       console.log(`MRR: ${error.message}`);
+      console.log(STATUS_REMINDER);
       return;
     }
 
     const { gate } = await evaluateBranchMrr(project, target);
     console.log(printGateSummary(project, target, gate, openReasons({ checkout: state, target })).text);
+    console.log(STATUS_REMINDER);
     return;
   }
 

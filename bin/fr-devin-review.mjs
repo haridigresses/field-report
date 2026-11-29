@@ -77,11 +77,11 @@ function readUserConfig(file) {
   catch (error) { if (error.code === "ENOENT") return {}; throw new Error(`cannot read ${file}: ${error.message}`); }
 }
 
-export async function runReview(argv, { env = process.env, spawnFn = spawn, cwd = process.cwd() } = {}) {
+export async function runReview(argv, { env = process.env, spawnFn = spawn, cwd = process.cwd(), home = os.homedir(), onWarn = (msg) => process.stderr.write(`${msg}\n`) } = {}) {
   const flags = parseArgs(argv);
-  const found = projectConfigs(cwd);
+  const found = projectConfigs(cwd, home);
   if (found.length) {
-    throw new Error(`this checkout has project Devin/MCP config (${found.join(", ")}), which can widen a reviewer's permissions; review it with another launcher`);
+    onWarn(`WARN fr-devin-review: workspace has project Devin/MCP config (${found.join(", ")}); isolated --config sets empty mcpServers/hooks and denies mcp__*, and reviewers remain instructed not to use MCP.`);
   }
   const directory = mkdtempSync(path.join(os.tmpdir(), "fr-devin-review-"));
   const config = path.join(directory, "config.json");

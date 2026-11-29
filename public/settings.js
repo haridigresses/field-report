@@ -190,9 +190,17 @@ projectsEl.addEventListener("click", async (event) => {
   const project = projects.find((item) => item.id === card.dataset.id);
   const value = (field) => card.querySelector(`[data-field="${field}"]`).value.trim();
   if (action === "remove-project") {
-    const extra = project.branches ? ` and its ${project.branches} reviewed branch record(s)` : "";
+    const parts = [];
+    if (project.branches) parts.push(`${project.branches} reviewed branch record(s)`);
+    if (project.promptSessions) parts.push(`${project.promptSessions} captured prompt session(s)`);
+    const extra = parts.length ? ` and its ${parts.join(" and ")}` : "";
     if (!confirm(`Remove ${project.id}${extra}? This cannot be undone.`)) return;
-    return projectRequest("/api/projects/remove", { id: project.id, withReviews: true, expectedBranches: project.branches }, `Removed ${project.id}.`);
+    return projectRequest("/api/projects/remove", {
+      id: project.id,
+      withReviews: true,
+      expectedBranches: project.branches,
+      expectedPromptSessions: project.promptSessions
+    }, `Removed ${project.id}.`);
   }
   const destination = (service, reference) => (value(reference) ? { service: value(service), reference: value(reference) } : { service: value(service), clearReference: true });
   return projectRequest("/api/projects/update", { id: project.id, githubRepo: value("githubRepo"), baseBranch: value("baseBranch"), todos: destination("todoService", "todoReference"), plans: destination("planService", "planReference") }, `Saved ${project.id}.`);

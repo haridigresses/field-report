@@ -6,9 +6,9 @@ import { findUntrustedCodexHooks, hasInstalledHostHooks } from "./host-hooks.mjs
 import {
   detectShellRcFootguns,
   hasLegacyHostRuleBlock,
+  HOST_SPECS,
   REMOVED_SKILL_NAMES,
   SHELL_RC_FILES,
-  skillHostDirs,
   SKILL_NAMES,
   zshenvHasDir
 } from "./install.mjs";
@@ -115,8 +115,17 @@ export async function doctor({
     }
   }
 
-  // Skill links across all 5 hosts (R3).
-  for (const host of skillHostDirs(home)) {
+  // Determine which of the 5 hosts are installed/present on this machine (L3).
+  const presentHosts = new Set();
+  for (const spec of HOST_SPECS) {
+    const dirExists = await probe.exists(spec.rootDir(home));
+    const binOk = dirExists ? true : (await probe.run(spec.binary, ["--version"])).code === 0;
+    if (dirExists || binOk) presentHosts.add(spec.id);
+  }
+
+  // Skill links across installed hosts (R3, L3).
+  for (const spec of HOST_SPECS.filter((item) => presentHosts.has(item.id))) {
+    const host = spec.skillsDir(home);
     const missing = [];
     const elsewhere = [];
     const stale = [];
@@ -134,73 +143,89 @@ export async function doctor({
     else add("ok", `skills ${host}`, "linked to this checkout");
   }
 
-  // 1. Codex hooks + trusted_hash check in ~/.codex/config.toml (R3, R4).
-  const codexHooksPath = path.join(home, ".codex", "hooks.json");
-  const codexHooksRaw = await probe.read(codexHooksPath);
-  if (hasInstalledHostHooks(codexHooksRaw, "codex")) {
-    add("ok", "codex hooks", "SessionStart (startup|clear|compact) and UserPromptSubmit installed");
-    const codexConfigPath = path.join(home, ".codex", "config.toml");
-    const codexConfigRaw = await probe.read(codexConfigPath);
-    const untrusted = findUntrustedCodexHooks(codexHooksRaw, codexConfigRaw, codexHooksPath);
-    if (untrusted.length) {
-      add("warn", "codex hook trust", `${untrusted.join(", ")} in ${codexHooksPath} lack a matching trusted_hash in ${codexConfigPath}; open Codex to approve/trust the hooks`);
+  // 1. Codex hooks + trusted_hash check in ~/.codex/config.toml (R3, R4, L3).
+  if (presentHosts.has("codex")) {
+    const codexHooksPath = path.join(home, ".codex", "hooks.json");
+    const codexHooksRaw = await probe.read(codexHooksPath);
+    if (hasInstalledHostHooks(codexHooksRaw, "codex")) {
+      add("ok", "codex hooks", "SessionStart (startup|clear|compact) and UserPromptSubmit installed");
+      const codexConfigPath = path.join(home, ".codex", "config.toml");
+      const codexConfigRaw = await probe.read(codexConfigPath);
+      const untrusted = findUntrustedCodexHooks(codexHooksRaw, codexConfigRaw, codexHooksPath);
+      if (untrusted.length) {
+        add("warn", "codex hook trust", `${untrusted.join(", ")} in ${codexHooksPath} lack a matching trusted_hash in ${codexConfigPath}; open Codex to approve/trust the hooks`);
+      } else {
+        add("ok", "codex hook trust", `trusted_hash present in ${codexConfigPath}`);
+      }
     } else {
-      add("ok", "codex hook trust", `trusted_hash present in ${codexConfigPath}`);
+      add("warn", "codex hooks", `Field Report hooks missing or stale in ${codexHooksPath}; run fr init or node scripts/install.mjs`);
     }
-  } else {
-    add("warn", "codex hooks", `Field Report hooks missing or stale in ${codexHooksPath}; run fr init or node scripts/install.mjs`);
   }
 
-  // 2. Claude Code hooks (R3).
-  const claudeSettingsPath = path.join(home, ".claude", "settings.json");
-  const claudeSettingsRaw = await probe.read(claudeSettingsPath);
-  if (hasInstalledHostHooks(claudeSettingsRaw, "claude")) add("ok", "claude hooks", "SessionStart, PreCompact, and UserPromptSubmit installed");
-  else add("warn", "claude hooks", `Field Report hooks missing or stale in ${claudeSettingsPath}; run fr init or node scripts/install.mjs`);
+  // 2. Claude Code hooks + read-only disableAllHooks warning (R3, R4, L7).
+  if (presentHosts.has("claude")) {
+    const claudeSettingsPath = path.join(home, ".claude", "settings.json");
+    const claudeSettingsRaw = await probe.read(claudeSettingsPath);
+    if (hasInstalledHostHooks(claudeSettingsRaw, "claude")) add("ok", "claude hooks", "SessionStart, PreCompact, and UserPromptSubmit installed");
+    else add("warn", "claude hooks", `Field Report hooks missing or stale in ${claudeSettingsPath}; run fr init or node scripts/install.mjs`);
 
-  for (const [label, file] of [["claude settings", claudeSettingsPath], ["claude local settings", path.join(home, ".claude", "settings.local.json")]]) {
-    const raw = await probe.read(file);
-    if (!raw) continue;
-    try {
-      if (JSON.parse(raw)?.disableAllHooks === true) {
-        add("fail", label, `disableAllHooks=true in ${file} disables Field Report SessionStart and prompt-capture hooks`);
-      }
-    } catch {}
+    for (const [label, file] of [["claude settings", claudeSettingsPath], ["claude local settings", path.join(home, ".claude", "settings.local.json")]]) {
+      const raw = await probe.read(file);
+      if (!raw) continue;
+      try {
+        if (JSON.parse(raw)?.disableAllHooks === true) {
+          add("warn", label, `disableAllHooks=true in ${file} disables Field Report SessionStart and prompt-capture hooks`);
+        }
+      } catch {}
+    }
   }
 
-  // 3. Cursor hooks (R3).
-  const cursorHooksPath = path.join(home, ".cursor", "hooks.json");
-  const cursorHooksRaw = await probe.read(cursorHooksPath);
-  if (hasInstalledHostHooks(cursorHooksRaw, "cursor")) add("ok", "cursor hooks", "sessionStart, preCompact, and beforeSubmitPrompt installed");
-  else add("warn", "cursor hooks", `Field Report hooks missing or stale in ${cursorHooksPath}; run fr init or node scripts/install.mjs`);
-
-  // 4. Antigravity hooks + plugin manifest (R3).
-  const agyHooksPath = path.join(home, ".gemini", "config", "plugins", "field-report", "hooks.json");
-  const agyHooksRaw = await probe.read(agyHooksPath);
-  if (hasInstalledHostHooks(agyHooksRaw, "agy")) add("ok", "antigravity hooks", "SessionStart and PreInvocation installed");
-  else add("warn", "antigravity hooks", `Field Report hooks missing or stale in ${agyHooksPath}; run fr init or node scripts/install.mjs`);
-
-  const agyConfigPath = path.join(home, ".gemini", "config", "config.json");
-  const agyConfigRaw = await probe.read(agyConfigPath);
-  if (agyConfigRaw) {
-    try {
-      const parsedAgy = JSON.parse(agyConfigRaw);
-      if (parsedAgy?.plugins?.["field-report"]?.enabled === false) {
-        add("fail", "antigravity plugin", `field-report plugin is disabled in ${agyConfigPath}; run 'agy plugin enable field-report' or enable it in Settings`);
-      }
-    } catch {}
+  // 3. Cursor hooks (R3, L3).
+  if (presentHosts.has("cursor")) {
+    const cursorHooksPath = path.join(home, ".cursor", "hooks.json");
+    const cursorHooksRaw = await probe.read(cursorHooksPath);
+    if (hasInstalledHostHooks(cursorHooksRaw, "cursor")) add("ok", "cursor hooks", "sessionStart, preCompact, and beforeSubmitPrompt installed");
+    else add("warn", "cursor hooks", `Field Report hooks missing or stale in ${cursorHooksPath}; run fr init or node scripts/install.mjs`);
   }
 
-  // 5. Devin CLI hooks (R3).
-  const devinConfigPath = path.join(home, ".config", "devin", "config.json");
-  const devinCfgRaw = await probe.read(devinConfigPath);
-  if (hasInstalledHostHooks(devinCfgRaw, "devin")) add("ok", "devin hooks", "SessionStart, PostCompaction, and UserPromptSubmit installed");
-  else add("warn", "devin hooks", `Field Report hooks missing or stale in ${devinConfigPath}; run fr init or node scripts/install.mjs`);
+  // 4. Antigravity hooks + read-only disabled-plugin warning (R3, R4, L7).
+  if (presentHosts.has("agy")) {
+    const agyHooksPath = path.join(home, ".gemini", "config", "plugins", "field-report", "hooks.json");
+    const agyHooksRaw = await probe.read(agyHooksPath);
+    if (hasInstalledHostHooks(agyHooksRaw, "agy")) add("ok", "antigravity hooks", "SessionStart and PreInvocation installed");
+    else add("warn", "antigravity hooks", `Field Report hooks missing or stale in ${agyHooksPath}; run fr init or node scripts/install.mjs`);
 
-  // Warn read-only if legacy static global rule blocks remain in CLAUDE.md or AGENTS.md (R3).
+    const agyConfigPath = path.join(home, ".gemini", "config", "config.json");
+    const agyConfigRaw = await probe.read(agyConfigPath);
+    if (agyConfigRaw) {
+      try {
+        const parsedAgy = JSON.parse(agyConfigRaw);
+        if (parsedAgy?.plugins?.["field-report"]?.enabled === false) {
+          add("warn", "antigravity plugin", `field-report plugin is disabled in ${agyConfigPath}; run 'agy plugin enable field-report' or enable it in Settings`);
+        }
+      } catch {}
+    }
+  }
+
+  // 5. Devin CLI hooks (R3, L3).
+  if (presentHosts.has("devin")) {
+    const devinConfigPath = path.join(home, ".config", "devin", "config.json");
+    const devinCfgRaw = await probe.read(devinConfigPath);
+    if (hasInstalledHostHooks(devinCfgRaw, "devin")) add("ok", "devin hooks", "SessionStart, PostCompaction, and UserPromptSubmit installed");
+    else add("warn", "devin hooks", `Field Report hooks missing or stale in ${devinConfigPath}; run fr init or node scripts/install.mjs`);
+  }
+
+  // Warn read-only if legacy static global rule blocks or stale onboarding files remain (R3, L3).
   for (const [label, file] of [["claude CLAUDE.md", path.join(home, ".claude", "CLAUDE.md")], ["codex AGENTS.md", path.join(home, ".codex", "AGENTS.md")]]) {
     const raw = await probe.read(file);
     if (raw && hasLegacyHostRuleBlock(raw)) {
       add("warn", label, `legacy static Field Report marker block still present in ${file}; run fr init or node scripts/install.mjs to remove it`);
+    }
+  }
+  for (const staleName of ["host-onboarding.md", "cursor-onboarding.py"]) {
+    const stalePath = path.join(home, ".local", "share", "field-report", staleName);
+    if (await probe.exists(stalePath)) {
+      add("warn", `legacy ${staleName}`, `stale ${stalePath} still present; run fr init or node scripts/install.mjs to remove it`);
     }
   }
 
@@ -307,7 +332,7 @@ export async function doctor({
     const hook = hookRes.code === 0 ? hookRes.stdout.trim() : null;
     const hookBody = hook ? await probe.read(hook) : null;
     if (hookBody && (/field-report-(?:commit-gate|managed-pre-commit):/.test(hookBody) || /\bfr\b.*\bgate (?:checkout|commit)\b/.test(hookBody))) {
-      add("warn", label, `legacy Field Report git pre-commit hook still present at ${hook}; remove it (branch-keyed Field Report uses no git pre-commit hook)`);
+      add("warn", label, `legacy Field Report git pre-commit hook still present at ${hook}; run fr init --host-hooks or node scripts/install.mjs to remove FR-managed hooks (or edit user-owned hooks)`);
     } else {
       add("ok", label, project.repoPath);
     }

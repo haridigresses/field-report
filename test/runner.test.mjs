@@ -1,7 +1,7 @@
 import "./support/seats.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AGENT_DECISIONS_HEADER, buildReviewPrompt, executeRoleReview } from "../src/runner.mjs";
+import { AGENT_DECISIONS_HEADER, buildReviewPrompt, executeRoleReview, isCliStartOrAuthFailure } from "../src/runner.mjs";
 
 const target = {
   kind: "mrr",
@@ -39,6 +39,7 @@ test("R6 & R13: buildReviewPrompt labels fr decide entries as agent-recorded and
     builderRationale
   });
   assert.match(intentPrompt, /## USER CONTRACT/);
+  assert.doesNotMatch(intentPrompt, /intentSummary/, "L4: intentSummary dropped from schema and prompt");
   assert.match(intentPrompt, /Secret prompt text/);
   assert.match(intentPrompt, /## BUILDER TECHNICAL RATIONALE/);
   assert.ok(intentPrompt.includes(AGENT_DECISIONS_HEADER));
@@ -70,7 +71,7 @@ test("R9: executeRoleReview falls back ONLY on CLI start/auth failure — never 
       return {
         code: 0,
         stderr: "",
-        stdout: JSON.stringify({
+        stdout: `${" ".repeat(105_000)}${JSON.stringify({
           reviewComplete: true,
           independent: true,
           verdict: "NO_GO",
@@ -84,7 +85,7 @@ test("R9: executeRoleReview falls back ONLY on CLI start/auth failure — never 
           scopeDrift: "none",
           contractIntegrity: "mixed",
           evidenceQuality: "strong"
-        })
+        })}`
       };
     }
   });
@@ -92,6 +93,7 @@ test("R9: executeRoleReview falls back ONLY on CLI start/auth failure — never 
   assert.equal(warnings.length, 1);
   assert.equal(review.model, "gpt-5.6-sol");
   assert.equal(review.verdict, "NO_GO");
+  assert.ok(review.rawSource.length > 105_000, "L6: full rawSource retained without 100KB truncation");
 
   // 2. Valid NO_GO on first model -> settles immediately without shopping
   let noGoCalls = 0;
@@ -184,22 +186,35 @@ test("R9: executeRoleReview falls back ONLY on CLI start/auth failure — never 
   );
   assert.equal(timeoutCalls, 1);
 
-  // 6. Non-start mid-run crash (e.g. headCheck failure or runtime panic) -> throws without falling back
-  let crashCalls = 0;
-  await assert.rejects(
-    executeRoleReview({
-      kind: "mrr",
-      role: "correctness",
-      target,
-      inventory,
-      candidates,
-      seatModels,
-      runShell: async () => {
-        crashCalls += 1;
-        return { code: 1, stdout: "", stderr: "Segmentation fault during tool call" };
-      }
-    }),
-    /failed mid-run/
-  );
-  assert.equal(crashCalls, 1);
+  // 6. Non-start mid-run crashes (including ones mentioning 'token', 'not found', 'disabled', or streamed turns) -> throw without falling back (L6)
+  for (const midRunResult of [
+    { code: 1, stdout: "", stderr: "Segmentation fault during tool call" },
+    { code: 1, stdout: "", stderr: "Error: maximum output token limit exceeded" },
+    { code: 1, stdout: "", stderr: "Error: file src/missing.mjs not found during Read tool" },
+    { code: 1, stdout: "", stderr: "Error: experimental sandbox flag is disabled" },
+    { code: 1, stdout: "{\"type\":\"assistant\",\"message\":\"inspecting\"}\n", stderr: "Error: not authenticated" }
+  ]) {
+    assert.equal(isCliStartOrAuthFailure(midRunResult), false);
+    let crashCalls = 0;
+    await assert.rejects(
+      executeRoleReview({
+        kind: "mrr",
+        role: "correctness",
+        target,
+        inventory,
+        candidates,
+        seatModels,
+        runShell: async () => {
+          crashCalls += 1;
+          return midRunResult;
+        }
+      }),
+      /failed mid-run/
+    );
+    assert.equal(crashCalls, 1);
+  }
+
+  // Genuine spawn / missing-binary / pre-run auth or billing rejection -> true
+  assert.equal(isCliStartOrAuthFailure({ code: 127, stdout: "", stderr: "zsh:1: command not found: codex" }), true);
+  assert.equal(isCliStartOrAuthFailure({ code: 1, stdout: "{\"type\":\"thread.started\"}\n", stderr: "ERROR: Your workspace is out of credits." }), true);
 });

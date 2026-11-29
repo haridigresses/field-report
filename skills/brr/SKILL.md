@@ -1,6 +1,6 @@
 ---
 name: brr
-description: Field Report Build-Ready Review (BRR) for multi-PR work, architecture reviews, and audits (distinct from CRR, MRR, and TRR). Sketch the arcs, scan each for landmines, settle directional calls with the user, and get sign-off on a short plan before building.
+description: Field Report Build-Ready Review (BRR) for work that spans several pull requests (distinct from single-PR CRR, MRR, and TRR). Sketch the arcs, scan each for landmines, settle the directional calls with the user, and get sign-off on a short plan before building. Use when the user asks for a BRR or a plan for multi-PR work; not for a single PR.
 ---
 
 # Build-ready review (BRR)
@@ -41,7 +41,7 @@ List every assumption the plan rests on, including ones implied earlier in the c
 
 ## 6. Settle the directional calls
 
-Use `fr-grill-me` on the open directional choices, one question at a time with a recommended answer. Write each answer in the plan's Decisions section. When working on a PR branch later, quote binding user decisions verbatim with `fr decide "<exact user quote>"` (never paraphrase) and pass `--brr <plan-file>` if the plan is outside `docs/plans/`.
+Use `fr-grill-me` on the open directional choices, one question at a time with a recommended answer. Write each answer in the plan's Decisions section. When working on a PR branch later, quote binding user decisions verbatim with `fr decide "<exact user quote>"` (never paraphrase) and pass `--brr <plan-file>` when running `fr mrr` so the plan document is included as context.
 
 ## 7. Write the plan and get sign-off
 
