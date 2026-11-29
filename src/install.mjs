@@ -90,10 +90,23 @@ async function writeTextThroughSymlink(file, content, mode) {
 }
 
 export async function linkSkills(repoRoot, home = os.homedir(), { hosts = null } = {}) {
-  const ownPluginSkillsDir = path.join(home, ".gemini", "config", "plugins", "field-report", "skills");
+  const targetHosts = skillHostDirs(home, hosts);
   const destinations = [];
-  for (const host of skillHostDirs(home, hosts)) {
-    const isOwnPlugin = path.resolve(host) === path.resolve(ownPluginSkillsDir);
+  // Preflight every target path before mutating anything (P4: never delete real
+  // non-symlink directories on any host, including Antigravity plugin skills).
+  for (const host of targetHosts) {
+    for (const name of SKILL_NAMES) {
+      const skill = path.join(host, name);
+      try {
+        const current = await lstat(skill);
+        if (!current.isSymbolicLink()) {
+          throw new Error(`Refusing to replace non-symlink skill path: ${skill}`);
+        }
+      } catch (error) { if (error.code !== "ENOENT") throw error; }
+      destinations.push(skill);
+    }
+  }
+  for (const host of targetHosts) {
     for (const removed of REMOVED_SKILL_NAMES) {
       const stale = path.join(host, removed);
       try {
@@ -101,21 +114,8 @@ export async function linkSkills(repoRoot, home = os.homedir(), { hosts = null }
         if (currentStat.isSymbolicLink()) {
           const target = await readlink(stale);
           if (target.includes("field-report")) await rm(stale, { force: true });
-        } else if (isOwnPlugin) {
-          await rm(stale, { recursive: true, force: true });
         }
       } catch {}
-    }
-    for (const name of SKILL_NAMES) {
-      const skill = path.join(host, name);
-      try {
-        const current = await lstat(skill);
-        if (!current.isSymbolicLink()) {
-          if (isOwnPlugin) await rm(skill, { recursive: true, force: true });
-          else throw new Error(`Refusing to replace non-symlink skill path: ${skill}`);
-        }
-      } catch (error) { if (error.code !== "ENOENT") throw error; }
-      destinations.push(skill);
     }
   }
   const linked = [];
@@ -184,13 +184,17 @@ export async function removeLegacyHostRules(home = os.homedir()) {
   return edits;
 }
 
-// Removes stale ~/.local/share/field-report/host-onboarding.md and
-// cursor-onboarding.py on install (L3).
+// Removes stale ~/.local/share/field-report/host-onboarding.md,
+// cursor-onboarding.py, and leftover ~/.cursor/rules/field-report.mdc on install (L3, P5).
 export async function removeLegacyOnboardingFiles(home = os.homedir()) {
   const shareDir = path.join(home, ".local", "share", "field-report");
+  const candidates = [
+    path.join(shareDir, "host-onboarding.md"),
+    path.join(shareDir, "cursor-onboarding.py"),
+    path.join(home, ".cursor", "rules", "field-report.mdc")
+  ];
   const removed = [];
-  for (const name of ["host-onboarding.md", "cursor-onboarding.py"]) {
-    const target = path.join(shareDir, name);
+  for (const target of candidates) {
     const exists = await access(target).then(() => true, () => false);
     if (!exists) continue;
     await rm(target, { force: true });

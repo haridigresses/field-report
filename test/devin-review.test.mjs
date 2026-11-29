@@ -11,20 +11,33 @@ const base = "a".repeat(40);
 const head = "b".repeat(40);
 const tree = "c".repeat(40);
 
-test("reviewConfig preserves only account/shell keys, tolerates non-object user config, and locks permissions", () => {
-  const cfg = reviewConfig({ version: 2, devin: { token: "t" }, shell: { zsh: true }, mcpServers: { bad: {} }, permissions: { allow: ["*"] } }, base, head);
+test("P6: reviewConfig preserves only account/shell keys, disables write tools, requires ExecExact diff + ask Exec(*), and omits permission_mode", () => {
+  const cfg = reviewConfig({ version: 2, permission_mode: "dangerous", devin: { token: "t" }, shell: { zsh: true }, mcpServers: { bad: {} }, permissions: { allow: ["*"] } }, base, head);
+  assert.equal("permission_mode" in cfg, false, "P6: user permission_mode must never pass through");
   assert.deepEqual(cfg.devin, { token: "t" });
   assert.deepEqual(cfg.mcpServers, {});
   assert.deepEqual(cfg.hooks, {});
-  assert.deepEqual(cfg.permissions.allow, ["read", "grep", "glob", `Exec(git diff --no-ext-diff --no-textconv ${base} ${head} --)`]);
-  assert.deepEqual(cfg.permissions.deny, ["edit", "mcp__*"]);
+  assert.deepEqual(cfg.disabled_tools, ["write", "edit", "apply_patch", "notebook_edit", "write_plan", "write_to_process", "request_scope"]);
+  assert.deepEqual(cfg.permissions.allow, ["read", "grep", "glob", `ExecExact(git diff --no-ext-diff --no-textconv ${base} ${head} --)`]);
+  assert.deepEqual(cfg.permissions.ask, ["Exec(*)"]);
+  assert.deepEqual(cfg.permissions.deny, [
+    "write",
+    "edit",
+    "apply_patch",
+    "notebook_edit",
+    "write_plan",
+    "write_to_process",
+    "Write(*)",
+    "WriteToProcess(*)",
+    "mcp__*"
+  ]);
   assert.equal(Object.values(cfg.read_config_from).every((v) => v === false), true);
   assert.doesNotThrow(() => reviewConfig(null, base, head));
   assert.doesNotThrow(() => reviewConfig("string", base, head));
   assert.throws(() => reviewConfig({}, base, head, { treeSha: "not-a-sha" }), /--tree must be a 40-character SHA/);
   assert.deepEqual(
     reviewConfig({}, base, head, { treeSha: tree }).permissions.allow,
-    ["read", "grep", "glob", `Exec(git diff --no-ext-diff --no-textconv ${base} ${tree} --)`]
+    ["read", "grep", "glob", `ExecExact(git diff --no-ext-diff --no-textconv ${base} ${tree} --)`]
   );
 });
 
@@ -55,6 +68,7 @@ test("C7: runReview writes temporary config, warns instead of refusing on worksp
   const spawnFn = (cmd, args) => {
     assert.equal(cmd, "devin");
     assert.equal(args.includes("--sandbox"), false);
+    assert.equal(args.includes("--permission-mode"), false, "P6: --permission-mode auto must not be passed");
     tempConfigPath = args[args.indexOf("--config") + 1];
     const child = new EventEmitter();
     child.kill = () => {};

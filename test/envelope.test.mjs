@@ -39,12 +39,12 @@ const brief = {
   route: "cli"
 };
 
-test("normalizeReview fills omitted identity, maps delegationId/reviewerTaskId aliases, and normalizes lists", () => {
+test("P5: normalizeReview fills omitted identity, drops silent delegationId/reviewerTaskId renaming, and normalizes lists", () => {
   const input = {
     reviewComplete: true,
     independent: true,
-    delegationId: brief.id,
-    reviewerTaskId: "subagent-abc",
+    delegationId: "legacy-delegation-ignored",
+    reviewerTaskId: "legacy-task-ignored",
     verdict: "NO_GO",
     findings: [{ text: "Unrequested scope" }],
     unresolved: ["Missing test"],
@@ -54,10 +54,10 @@ test("normalizeReview fills omitted identity, maps delegationId/reviewerTaskId a
   };
   const normalized = normalizeReview(input, brief, "cli:claude:1");
   assert.equal(normalized.runId, brief.id);
+  assert.equal(normalized.reviewerId, "cli:claude:1", "P5: legacy reviewerTaskId must not silently rename to reviewerId");
   assert.equal("delegationId" in normalized, false);
   assert.equal("reviewerTaskId" in normalized, false);
   assert.equal("intentSummary" in normalized, false);
-  assert.equal(normalized.reviewerId, "subagent-abc");
   assert.equal(normalized.branch, "feat/x");
   assert.deepEqual(normalized.findings, ["Unrequested scope"]);
   assert.deepEqual(normalized.questions, ["Allow option B?"]);

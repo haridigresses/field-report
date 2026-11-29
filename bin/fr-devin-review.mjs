@@ -8,11 +8,21 @@ import { pathToFileURL } from "node:url";
 const SHA = /^[0-9a-f]{40}$/i;
 const IMPORTS = ["agents_standard", "cursor", "windsurf", "claude", "copilot", "codex", "kiro", "opencode", "zed", "cloud"];
 const KEEP = ["version", "devin", "shell"];
+const WRITE_TOOLS = ["write", "edit", "apply_patch", "notebook_edit", "write_plan", "write_to_process"];
 
 export function userConfigPath(env = process.env, home = os.homedir()) {
   return path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "devin", "config.json");
 }
 
+// Binary-verified against devin 3000.15.14:
+// - disabled_tools removes file-writing and scope-escalation tools from the toolset;
+// - permissions.allow grants read/grep/glob plus ExecExact(git diff ...);
+// - permissions.ask puts Exec(*) in confirmation mode, which non-interactive -p
+//   print mode rejects automatically for every unlisted shell command;
+// - permissions.deny blocks all write tools, shell file redirection (Write(*)),
+//   WriteToProcess(*), and MCP tools;
+// - --permission-mode auto is NOT passed on the CLI (under auto without ask:Exec(*),
+//   Devin auto-approves unlisted read-only shell commands like git status).
 export function reviewConfig(user, baseSha, headSha, { treeSha = null } = {}) {
   if (!SHA.test(baseSha) || !SHA.test(headSha)) {
     throw new Error("--base and --head must be 40-character SHAs");
@@ -29,10 +39,11 @@ export function reviewConfig(user, baseSha, headSha, { treeSha = null } = {}) {
     read_config_from: Object.fromEntries(IMPORTS.map((name) => [name, false])),
     mcpServers: {},
     hooks: {},
+    disabled_tools: [...WRITE_TOOLS, "request_scope"],
     permissions: {
-      allow: ["read", "grep", "glob", `Exec(${diff})`],
-      deny: ["edit", "mcp__*"],
-      ask: []
+      allow: ["read", "grep", "glob", `ExecExact(${diff})`],
+      ask: ["Exec(*)"],
+      deny: [...WRITE_TOOLS, "Write(*)", "WriteToProcess(*)", "mcp__*"]
     }
   };
 }
@@ -89,7 +100,7 @@ export async function runReview(argv, { env = process.env, spawnFn = spawn, cwd 
     treeSha: flags.tree || null
   });
   writeFileSync(config, `${JSON.stringify(cfg, null, 2)}\n`, { mode: 0o600 });
-  const args = ["--config", config, "--permission-mode", "auto", "--respect-workspace-trust", "false", "--model", flags.model, "--prompt-file", flags["prompt-file"], "-p"];
+  const args = ["--config", config, "--respect-workspace-trust", "false", "--model", flags.model, "--prompt-file", flags["prompt-file"], "-p"];
   const cleanup = () => { try { rmSync(directory, { recursive: true, force: true }); } catch {} };
   return new Promise((resolve, reject) => {
     const child = spawnFn("devin", args, { stdio: "inherit", env });

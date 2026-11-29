@@ -75,11 +75,9 @@ export function parseEnvelope(text) {
 export function normalizeReview(input, brief, defaultReviewerId = null, { explicitReviewerId = null } = {}) {
   if (!isObject(input) || !brief) return input;
   const next = { ...input };
-  if (next.delegationId && !next.runId) next.runId = next.delegationId;
-  delete next.delegationId;
-  if (next.reviewerTaskId && !next.reviewerId) next.reviewerId = next.reviewerTaskId;
-  delete next.reviewerTaskId;
   delete next.intentSummary;
+  delete next.delegationId;
+  delete next.reviewerTaskId;
 
   const identity = {
     runId: brief.id,

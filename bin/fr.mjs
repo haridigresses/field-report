@@ -39,7 +39,6 @@ import { buildUserContract } from "../src/prompts.mjs";
 import {
   ancestorHeads,
   checkout,
-  commitLog,
   crrTarget,
   diffInventory,
   mrrTarget,
@@ -175,6 +174,8 @@ function evidenceLines(gate, currentHead = null) {
       rows.push(`    Simpler path: ${review.simplerPath}`);
     }
     rows.push(`    Summary: ${review.summary}`);
+    if (review.findings?.length) rows.push(`    Findings: ${review.findings.join(" | ")}`);
+    if (review.unresolved?.length) rows.push(`    Unresolved: ${review.unresolved.join(" | ")}`);
   }
   return rows;
 }
@@ -207,8 +208,9 @@ async function main() {
   // Passive host hook entrypoint — ALWAYS exits 0 (R2).
   if (command === "_hook") {
     const raw = await readStdin().catch(() => "");
+    const hookHost = typeof flags.host === "string" && flags.host.trim() ? flags.host.trim() : null;
     try {
-      const res = await handleHostHook(subcommand, raw, { store });
+      const res = await handleHostHook(subcommand, raw, { store, host: hookHost });
       if (res.stdout) process.stdout.write(res.stdout);
       if (res.stderr) process.stderr.write(res.stderr);
     } catch {
@@ -272,7 +274,7 @@ async function main() {
         }
       }
       for (const staleFile of removedOnboarding) {
-        lines.push(`MODIFIED ${staleFile}: removed stale legacy onboarding file`);
+        lines.push(`MODIFIED ${staleFile}: removed stale legacy file`);
       }
       for (const item of hookCleanups) {
         lines.push(`MODIFIED ${item.hook} (${item.projectId}): ${item.action}`);
@@ -506,10 +508,11 @@ async function main() {
       evaluateBranchMrr(project, target)
     ]);
 
+    const ownerNotes = flags.notes && flags.notes !== true ? String(flags.notes).trim() : null;
+
     // R13 & L5: Prompt/session lookup runs ONLY when the intent seat is briefed or
     // executed, and plan docs are included ONLY when --brr <file> is explicitly passed.
     const loadIntentContext = async () => {
-      const logText = await commitLog(target.repoRoot, target.baseHead, target.head);
       let brr = null;
       if (flags.brr != null) {
         const brrArg = requireValue(flags.brr, "Specify --brr <file>");
@@ -528,12 +531,7 @@ async function main() {
         brr,
         decisions: existing.decisions
       });
-      const notesText = flags.notes && flags.notes !== true ? String(flags.notes).trim() : "";
-      const builderRationale = [
-        logText ? `Commit log (${target.baseHead.slice(0, 12)}..${target.head.slice(0, 12)}):\n${logText}` : "",
-        notesText ? `Builder notes:\n${notesText}` : ""
-      ].filter(Boolean).join("\n\n");
-      return { userContract, builderRationale };
+      return { userContract };
     };
 
     if (flags.brief) {
@@ -542,7 +540,7 @@ async function main() {
       const chosenModel = flags.model && flags.model !== true ? flags.model : null;
       const seated = seatingFor(role, chosenModel, "native");
       const priorFindings = existing.gate.seats?.[role]?.open || [];
-      const intentCtx = role === "intent" ? await loadIntentContext() : { userContract: null, builderRationale: null };
+      const intentCtx = role === "intent" ? await loadIntentContext() : { userContract: null };
       const brief = await store.addBrief(project.id, target.branch, {
         id: randomUUID(),
         kind: "mrr",
@@ -562,7 +560,7 @@ async function main() {
         priorFindings,
         decisions: existing.decisions,
         userContract: intentCtx.userContract,
-        builderRationale: intentCtx.builderRationale
+        ownerNotes
       });
       console.log(JSON.stringify({ brief, ...briefMetadata(seated, target, inventory), prompt }, null, 2));
       return;
@@ -589,7 +587,7 @@ async function main() {
         throw new Error("Specify --seat <role> when passing --model <id>");
       }
 
-      const intentCtx = rolesToRun.includes("intent") ? await loadIntentContext() : { userContract: null, builderRationale: null };
+      const intentCtx = rolesToRun.includes("intent") ? await loadIntentContext() : { userContract: null };
 
       const outcomes = await Promise.allSettled(rolesToRun.map(async (role) => {
         const candidates = seatModelCandidates(role, requestedModel);
@@ -606,7 +604,7 @@ async function main() {
           priorFindings,
           decisions: existing.decisions,
           userContract: role === "intent" ? intentCtx.userContract : null,
-          builderRationale: role === "intent" ? intentCtx.builderRationale : null,
+          ownerNotes,
           onWarn: (msg) => console.error(`WARN ${msg}`)
         });
       }));
@@ -647,7 +645,9 @@ async function main() {
     const reviews = await store.reviews(project.id, state.branch);
     const ledger = findingLedger(reviews);
     const validFindingIds = new Set(ledger.map((item) => item.id));
-    await store.addDisposition(project.id, state.branch, { findingId, reason, actor }, { validFindingIds });
+    const finding = ledger.find((item) => item.id === findingId);
+    const disposition = await store.addDisposition(project.id, state.branch, { findingId, reason, actor }, { validFindingIds });
+    console.log(`Recorded acceptance of ${disposition.findingId} (${finding?.role || "mrr"}) by ${disposition.actor}. Record it only when the user explicitly accepted the finding.`);
 
     const target = await mrrTarget(project, process.cwd());
     const updated = await evaluateBranchMrr(project, target);

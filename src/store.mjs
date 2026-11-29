@@ -340,12 +340,12 @@ export function createStore(root = defaultStateRoot()) {
   }
 
   function sessionKey(sessionId) {
-    return encodeURIComponent(optionalString(sessionId, "Session ID", 200) || "default").replaceAll(".", "%2E");
+    return encodeURIComponent(requiredString(sessionId, "Session ID", 200)).replaceAll(".", "%2E");
   }
 
   async function appendPrompt(projectId, entry) {
     const pid = id(projectId, "Project ID");
-    const sid = optionalString(entry.sessionId, "Session ID", 200) || "default";
+    const sid = requiredString(entry.sessionId, "Session ID", 200);
     const rawPrompt = String(entry.prompt || "").trim();
     const cappedPrompt = rawPrompt.length > 100_000 ? `${rawPrompt.slice(0, 99_950)}\n… (truncated)` : rawPrompt;
     const record = {

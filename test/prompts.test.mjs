@@ -84,6 +84,19 @@ test("R8: capturePromptFromHook ignores Codex subagent prompts (agent_id), dedup
   await capturePromptFromHook(JSON.stringify({ session_id: "claude-dup", cwd: repo, prompt: "go ahead" }), { store });
   assert.equal((await store.prompts("app", "claude-dup")).length, 2);
 
+  // P5: Sessionless prompts are skipped instead of stored under "default"
+  const sessionless = await capturePromptFromHook(JSON.stringify({ cwd: repo, prompt: "no session id" }), { store, env: {} });
+  assert.equal(sessionless.captured, false);
+  assert.equal(sessionless.reason, "missing-session-id");
+  assert.equal((await store.prompts("app", "default")).length, 0);
+  await assert.rejects(store.appendPrompt("app", { host: "claude", sessionId: "", prompt: "bad" }), /Session ID must be between 1 and 200 characters/);
+
+  // P6: Devin prompt-submit records host: "devin" (via explicit --host or Devin env/payload markers)
+  await capturePromptFromHook(JSON.stringify({ session_id: "devin-s1", cwd: repo, prompt: "Devin via flag" }), { store, host: "devin" });
+  await capturePromptFromHook(JSON.stringify({ session_id: "devin-s2", cwd: repo, prompt: "Devin via env" }), { store, env: { DEVIN_MODEL: "swe-1.6" } });
+  assert.equal((await store.prompts("app", "devin-s1"))[0].host, "devin");
+  assert.equal((await store.prompts("app", "devin-s2"))[0].host, "devin");
+
   // Session s1 prompts captured; session s2 isolated
   await capturePromptFromHook(JSON.stringify({ session_id: "s1", cwd: repo, prompt: "Build feature X" }), { store });
   await capturePromptFromHook(JSON.stringify({ session_id: "s1", cwd: repo, prompt: "Actually drop Y, keep X simple" }), { store });
@@ -100,7 +113,8 @@ test("R8: capturePromptFromHook ignores Codex subagent prompts (agent_id), dedup
   assert.equal(contract.hasBrr, true);
   assert.match(contract.text, /### Plan document \(--brr — context, not hook-verified user words\)\n/);
   assert.doesNotMatch(contract.text, /SIGNED-OFF BRR PLAN/);
-  assert.match(contract.text, /one session may span multiple branches/);
+  assert.match(contract.text, /A single session's prompts may cover multiple branches or PRs\./, "P1: neutral multi-branch wording");
+  assert.doesNotMatch(contract.text, /do NOT flag asks/, "P1: no instruction to ignore deferred asks");
   assert.match(contract.text, /Actually drop Y, keep X simple/);
   assert.doesNotMatch(contract.text, /Unrelated refactor Z/);
 

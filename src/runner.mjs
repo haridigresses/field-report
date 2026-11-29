@@ -9,6 +9,7 @@ import { CRR_ROLE, validateReview } from "./policy.mjs";
 import { configSource, crrModels, normalizeId, seatFor } from "./seats.mjs";
 
 export const AGENT_DECISIONS_HEADER = "Decisions recorded by the agent (fr decide — agent-transcribed; verify against hook-captured user prompts when present):";
+export const OWNER_NOTES_HEADER = "Owner notes (written by the builder; not user words, not a contract):";
 
 export function inspectCommandFor(target) {
   if (target.kind === "crr") {
@@ -25,7 +26,7 @@ export function buildReviewPrompt({
   priorFindings = [],
   decisions = [],
   userContract = null,
-  builderRationale = null
+  ownerNotes = null
 }) {
   const isCrr = brief.kind === "crr";
   const targetDesc = isCrr
@@ -33,12 +34,12 @@ export function buildReviewPrompt({
     : `base ${brief.baseHead}..head ${brief.head} on branch ${brief.branch}`;
 
   const rubric = isCrr
-    ? "CRR (pre-commit sanity check): is this staged commit competent, and are there defects or gaps the builder should fix before keeping it? Stay concise."
+    ? "CRR: is this commit competent, and are there any gaps the owner should fix before keeping it? Stay short."
     : brief.role === "correctness"
-      ? "Seat: correctness. Inspect bugs, security, data integrity, race conditions, error handling, regressions, and test coverage."
+      ? "Inspect correctness, security, data integrity, error paths, regressions, and test adequacy."
       : brief.role === "design"
-        ? "Seat: design. Inspect whether this mechanism is needed, whether a simpler shape exists, authority boundaries, and maintainability."
-        : "Seat: intent. Inspect what the change does: whether it matches the user's requests and decisions with no unrequested scope (when USER CONTRACT notes that no hook-captured prompts were found, note that limitation in `summary` and review intent against commit messages, `--notes`, agent-recorded `fr decide` entries, and `--brr` plan docs without returning NO_GO solely because prompts were not captured). A single session's prompts may cover multiple branches or follow-up PRs—judge only whether THIS branch's diff matches its relevant asks and do not flag work deferred to other branches/PRs as missing. Builder Technical Rationale may explain why technical dependencies/files were touched to fulfill the ask, NEVER justify unrequested product scope when user prompts are present. Put unsettled product choices in `questions` (a question alone is not a NO_GO).";
+        ? "Inspect how the change is built: necessity, simplicity, authority boundaries, maintainability, and whether you would select the mechanism from scratch."
+        : "Inspect what the change does: whether it does what the user's requests and decisions ask, and only that. Look for assumptions about requirements they do not state, scope drift beyond what was asked, and behavior a user would not expect (when USER CONTRACT notes that no hook-captured prompts were found, note that limitation in `summary` and review intent against commit messages, `--notes`, agent-recorded `fr decide` entries, and `--brr` plan docs without returning NO_GO solely because prompts were not captured). A single session's prompts may cover multiple branches or PRs. Return unsettled product choices as questions, not findings.";
 
   const files = (inventory.files || []).map((file) => `- ${file}`).join("\n") || "- none listed";
   const rulesBlock = mergeRules ? `\n\n## Repository Merge Quality Rules (merge-ready-review.md)\n${mergeRules}` : "";
@@ -49,17 +50,20 @@ export function buildReviewPrompt({
     ? `\n\n## Prior Open Findings For This Seat\nVerify whether the current diff resolves each item; any defect that remains must be listed in findings again:\n${priorFindings.map((item) => `- ${item.id}: ${item.text}`).join("\n")}`
     : "";
 
+  const trimmedNotes = typeof ownerNotes === "string" ? ownerNotes.trim() : "";
+  const notesBlock = !isCrr && brief.role === "intent" && trimmedNotes
+    ? `\n\n${OWNER_NOTES_HEADER}\n${trimmedNotes}`
+    : "";
+
   const intentSections = !isCrr && brief.role === "intent"
     ? [
         "\n\n## USER CONTRACT",
-        userContract?.text || "No user prompts or --brr plan supplied; note this limitation in `summary` and put unsettled product choices in `questions`.",
-        "\n\n## BUILDER TECHNICAL RATIONALE (NON-CONTRACT CONTEXT — explains file/dependency mechanics only)",
-        builderRationale?.trim() || "(none provided)"
+        userContract?.text || "No user prompts or --brr plan supplied; note this limitation in `summary` and put unsettled product choices in `questions`."
       ].join("\n")
     : "";
 
   const mrrGuidance = !isCrr
-    ? "\n\nReview the complete changed authority boundary, not just the latest commit. Attempt to falsify the candidate; do not defer to passing tests or builder framing. `findings` are blocking defects only (bugs, broken invariants, security/data loss, unrequested scope, or an unreviewably tangled diff). Weigh likelihood and blast radius; put unlikely fail-safe edges and minor non-blocking observations in `summary`. If accepting the change depends on an unsettled product choice, put it in `questions` as a plain question for the user (a question alone is not a `NO_GO`, and you must not pick the answer). A `GO` with observations in `summary` is valid."
+    ? "\n\nReview the complete changed authority boundary and judge the accumulated mechanism, not only the latest repair. Do not defer to the owner's framing, passing tests, or other reviewers. Findings are defects in the candidate that should block it: bugs, broken invariants, security or data problems, or a candidate too broad to assess. Weigh likelihood and blast radius; an unlikely edge case that fails safely belongs in the summary, not findings. If accepting the change depends on a product choice the user has not settled and the user decisions above do not cover, put it in questions as a plain question for the user; a question alone is not a NO_GO, and you must not pick the answer. Put deferred scope, optional improvements, and other nonblocking observations in the summary, not findings. A GO with observations is valid."
     : "";
 
   const schemaDesc = isCrr
@@ -71,11 +75,12 @@ export function buildReviewPrompt({
     rubric,
     `\nInspect the exact diff with this read-only command:\n${inspectCommandFor(target)}`,
     `\nChanged files (${inventory.files.length}; +${inventory.additions} -${inventory.deletions}):\n${files}`,
-    "\nDo not modify files, do not run fr, and do not use MCP servers. Do not inherit or request the owner conversation.",
+    "\nDo not run fr, owner skills, or MCP servers. Inspect repository files and the inspect command only. Do not inherit or request the owner's conversation. A fresh subagent is independent even when it uses the builder's model. Do not modify the candidate.",
     mrrGuidance,
     rulesBlock,
     decisionsBlock,
     priorBlock,
+    notesBlock,
     intentSections,
     `\n${schemaDesc}`
   ].filter(Boolean).join("\n");
@@ -168,8 +173,9 @@ export function seatModelCandidates(role, requestedModel = null) {
 }
 
 // Execute one role (CRR or an MRR seat) across its ordered candidate models.
-// Falls back to the next configured model ONLY on CLI start/auth failure —
-// never on timeout, malformed/empty output, or NO_GO (R9).
+// Skips launch="native" entries to run the first CLI-launchable model (throwing
+// only if every candidate is native, P7), and falls back ONLY on genuine CLI
+// spawn/missing-binary or pre-run auth/billing failure (R9, L6).
 export async function executeRoleReview({
   kind,
   role,
@@ -181,16 +187,10 @@ export async function executeRoleReview({
   priorFindings = [],
   decisions = [],
   userContract = null,
-  builderRationale = null,
+  ownerNotes = null,
   runShell = defaultShellRunner,
   onWarn = () => {}
 }) {
-  if (candidates[0]?.launch === "native") {
-    const hint = kind === "crr"
-      ? "use 'fr crr --brief' and 'fr crr --record <file> --brief-id <uuid>'"
-      : `use 'fr mrr --brief --seat ${role}' and 'fr mrr --record <file> --brief-id <uuid>'`;
-    throw new Error(`${kind === "crr" ? "CRR" : `Seat ${role}`} defaults to native subagent launch; ${hint}`);
-  }
   const cliCandidates = candidates.filter((entry) => entry.launch !== "native");
   if (!cliCandidates.length) {
     const hint = kind === "crr"
@@ -216,7 +216,7 @@ export async function executeRoleReview({
         route: "cli",
         ...(seatModels ? { seatModels } : {})
       };
-      const promptText = buildReviewPrompt({ brief, target, inventory, mergeRules, priorFindings, decisions, userContract, builderRationale });
+      const promptText = buildReviewPrompt({ brief, target, inventory, mergeRules, priorFindings, decisions, userContract, ownerNotes });
       const promptFile = path.join(tempDir, `${entry.id}.prompt.txt`);
       const lastMessageFile = path.join(tempDir, `${entry.id}.last.txt`);
       await writeFile(promptFile, promptText, { mode: 0o600 });

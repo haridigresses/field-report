@@ -92,15 +92,6 @@ export async function diffInventory(target) {
   return { files, additions, deletions };
 }
 
-export async function commitLog(repoRoot, baseHead, head, maxChars = 12_000) {
-  try {
-    const text = await run("git", ["log", "--reverse", "--format=%h %s%n%b", `${baseHead}..${head}`], repoRoot);
-    return text.length > maxChars ? `${text.slice(0, maxChars)}\n… (truncated)` : text;
-  } catch {
-    return "";
-  }
-}
-
 export async function readMergeRules(repoRoot) {
   try { return (await readFile(path.join(repoRoot, "merge-ready-review.md"), "utf8")).trim(); }
   catch { return null; }

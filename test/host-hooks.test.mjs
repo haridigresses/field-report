@@ -66,6 +66,9 @@ test("R2, R3 & L3: installHostHooks configures passive hooks across installed ho
   assert.equal("beforeShellExecution" in cursorParsed.hooks, false);
   assert.equal(cursorParsed.hooks.sessionStart[0].command, "agent-fixes hooks cursor session-start");
 
+  const devinRaw = await readFile(res.devinConfigPath, "utf8");
+  assert.match(devinRaw, /_hook prompt-submit --host devin/, "P6: Devin hook explicitly passes --host devin");
+
   // Legacy Antigravity rules/ removed, plugin.json present
   await assert.rejects(readFile(path.join(home, ".gemini", "config", "plugins", "field-report", "rules", "AGENTS.md"), "utf8"));
   assert.equal(JSON.parse(await readFile(res.agyPluginJsonPath, "utf8")).name, "field-report");

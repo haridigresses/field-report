@@ -86,7 +86,7 @@ for (const cleanup of ruleCleanups) {
   }
 }
 for (const staleFile of removedOnboarding) {
-  notices.push(`MODIFIED ${staleFile}: removed stale legacy onboarding file`);
+  notices.push(`MODIFIED ${staleFile}: removed stale legacy file`);
 }
 for (const item of hookCleanups) {
   notices.push(`MODIFIED ${item.hook} (${item.projectId}): ${item.action}`);

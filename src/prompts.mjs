@@ -26,7 +26,7 @@ export function resolveEnvSessionId(env = process.env) {
   ].find((value) => typeof value === "string" && value.trim())?.trim() || null;
 }
 
-export function parseHookInput(rawText, env = process.env) {
+export function parseHookInput(rawText, env = process.env, explicitHost = null) {
   let payload = {};
   try { payload = JSON.parse(String(rawText || "").trim() || "{}"); }
   catch { payload = {}; }
@@ -60,15 +60,26 @@ export function parseHookInput(rawText, env = process.env) {
   ].filter((value) => typeof value === "string" && value.trim());
 
   const event = String(payload.hook_event_name || payload.hookEventName || payload.event || "");
-  const host = payload.hookEventName || Array.isArray(payload.workspacePaths)
-    ? "agy"
-    : event === "beforeSubmitPrompt" || Array.isArray(payload.workspace_roots)
-      ? "cursor"
-      : env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || payload.model_provider === "openai"
-        ? "codex"
-        : event === "UserPromptSubmit" || payload.session_id
-          ? "claude"
-          : "hook";
+  const isDevinEnvOrPayload = Boolean(
+    env?.DEVIN_MODEL ||
+    env?.DEVIN_PERMISSION_MODE ||
+    env?.DEVIN_SANDBOX ||
+    payload.prompt_id !== undefined ||
+    String(payload.transcript_path || "").includes("/devin/")
+  );
+  const host = typeof explicitHost === "string" && explicitHost.trim()
+    ? explicitHost.trim()
+    : payload.hookEventName || Array.isArray(payload.workspacePaths)
+      ? "agy"
+      : event === "beforeSubmitPrompt" || Array.isArray(payload.workspace_roots)
+        ? "cursor"
+        : env?.CODEX_THREAD_ID || env?.CODEX_SESSION_ID || payload.model_provider === "openai"
+          ? "codex"
+          : isDevinEnvOrPayload
+            ? "devin"
+            : event === "UserPromptSubmit" || payload.session_id
+              ? "claude"
+              : "hook";
 
   return { prompt, sessionId, cwd, workspaceCandidates, host, isSubagent, payload };
 }
@@ -98,13 +109,15 @@ export async function readConfiguredProjects(stateRoot, { strict = false } = {})
   return projects;
 }
 
-export async function capturePromptFromHook(rawText, { store, cwd = null, env = process.env } = {}) {
+export async function capturePromptFromHook(rawText, { store, cwd = null, env = process.env, host = null } = {}) {
   if (env?.FR_REVIEWER_SUBPROCESS === "1") return { captured: false, reason: "reviewer-subprocess" };
-  const parsed = parseHookInput(rawText, env);
+  const parsed = parseHookInput(rawText, env, host);
   // Ignore Codex subagent prompt events (payload.agent_id present) so delegated
   // subagent prompts are never recorded as verbatim user words (R8).
   if (parsed.isSubagent) return { captured: false, reason: "subagent-prompt" };
   if (!parsed.prompt) return { captured: false, reason: "empty-prompt" };
+  // Skip writing sessionless prompts instead of storing under "default" (P5).
+  if (!parsed.sessionId) return { captured: false, reason: "missing-session-id" };
 
   const candidateDirs = cwd ? [cwd, ...parsed.workspaceCandidates] : [parsed.cwd, ...parsed.workspaceCandidates];
   const projects = await readConfiguredProjects(store.root);
@@ -128,7 +141,7 @@ export async function capturePromptFromHook(rawText, { store, cwd = null, env = 
     return { captured: false, reason: anyGit ? "unregistered-repo" : "not-git" };
   }
 
-  const sid = parsed.sessionId || "default";
+  const sid = parsed.sessionId;
   // Deduplicate consecutive identical (conversationId, lastUserInput) steps ONLY on
   // Antigravity PreInvocation (which fires before every model step in a turn, R8).
   if (parsed.host === "agy") {
@@ -220,7 +233,7 @@ export async function buildUserContract({
   }
   if (selected.length) {
     const budget = Math.max(8_000, maxBytes - Buffer.byteLength(sections.join("\n\n"), "utf8"));
-    sections.push(`### VERBATIM USER PROMPTS (session ${resolvedSession}; chronological — later user instructions override earlier ones; note that one session may span multiple branches/PRs, so do NOT flag asks belonging to other branches or deferred follow-up PRs as missing here)\n${formatCappedPrompts(selected, budget)}`);
+    sections.push(`### VERBATIM USER PROMPTS (session ${resolvedSession}; chronological — later user instructions override earlier ones. A single session's prompts may cover multiple branches or PRs.)\n${formatCappedPrompts(selected, budget)}`);
   } else {
     const reason = resolvedSession
       ? `No hook-captured user prompts were found for session '${resolvedSession}'`

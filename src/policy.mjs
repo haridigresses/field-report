@@ -130,7 +130,7 @@ export function validateReview(input, brief) {
     if (!String(input.simplerPath || "").trim()) throw new Error("simplerPath must explain alternatives considered and discarded, or state that none were found");
   }
 
-  const reviewerId = String(input.reviewerId || input.reviewerTaskId || `${input.route}:${normalizedModel}:${input.runId.slice(0, 8)}`).trim();
+  const reviewerId = String(input.reviewerId || `${input.route}:${normalizedModel}:${input.runId.slice(0, 8)}`).trim();
   if (!reviewerId) throw new Error("Review requires a reviewer ID");
 
   return {
@@ -270,7 +270,7 @@ export function evaluateMrrGate({ target, reviews, dispositions = [], ancestors 
   // Light reviewer independence (C1, matching 1c0de7a:src/policy.mjs:221-222):
   // satisfied seats must carry distinct reviewer IDs.
   const satisfied = Object.values(seats).filter((seat) => seat.state === "satisfied").map((seat) => seat.review);
-  const reviewerIds = satisfied.map((review) => review.reviewerId || review.reviewerTaskId).filter(Boolean);
+  const reviewerIds = satisfied.map((review) => review.reviewerId).filter(Boolean);
   if (new Set(reviewerIds).size !== reviewerIds.length) {
     reasons.push("Review seats require distinct reviewer IDs");
   }

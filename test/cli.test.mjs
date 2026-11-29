@@ -154,26 +154,35 @@ test("R1, R5, R6, R7, R9, R12, R14: full branch-keyed CRR + MRR + fr decide + fr
   const iFile = path.join(root, "i.json");
   const bigPadding = " ".repeat(105_000);
   await writeFile(cFile, `${bigPadding}${JSON.stringify(makeEnvelope("GO", { questions: ["Keep default port 4177?"] }))}`);
-  await writeFile(dFile, JSON.stringify(makeEnvelope("NO_GO", { findings: ["Unlikely edge case"] })));
+  await writeFile(dFile, JSON.stringify({ ...makeEnvelope("NO_GO", { findings: ["Unlikely edge case"] }), unresolved: ["Open follow-up"] }));
   await writeFile(iFile, JSON.stringify(makeEnvelope("GO")));
 
   await assert.rejects(run(["mrr", "--record", cFile, "--brief-id", cBrief.brief.id, "--reviewer", "rev-1"]));
   await assert.rejects(run(["mrr", "--record", dFile, "--brief-id", dBrief.brief.id, "--reviewer", "rev-2"]));
-  await assert.rejects(run(["mrr", "--record", iFile, "--brief-id", iBrief.brief.id, "--reviewer", "rev-3"]), (err) => /F1: Unlikely edge case/.test(err.stdout));
+  await assert.rejects(run(["mrr", "--record", iFile, "--brief-id", iBrief.brief.id, "--reviewer", "rev-3"]), (err) => (
+    /F1: Unlikely edge case/.test(err.stdout)
+    && /Findings: Unlikely edge case/.test(err.stdout)
+    && /Unresolved: Open follow-up/.test(err.stdout)
+  ));
 
-  // L4: --actor required (non-empty), no Intent Playback or reports/*.md; human acceptance clears F1 and surfaces questions (R7)
+  // L4 & P3: --actor required (non-empty), no Intent Playback or reports/*.md; fr accept prints explicit user acceptance reminder; human acceptance clears F1/F2 and surfaces questions (R7)
   await assert.rejects(run(["accept", "F1", "--reason", "fine"]), /Specify --actor/);
-  const acceptedOut = await run(["accept", "F1", "--reason", "Fails safe", "--actor", "hari"]);
+  const accept1Out = await run(["accept", "F1", "--reason", "Fails safe", "--actor", "hari"]).catch((err) => err.stdout);
+  assert.match(accept1Out, /Record it only when the user explicitly accepted the finding\./, "P3: restored fr accept reminder");
+  const acceptedOut = await run(["accept", "F2", "--reason", "Tracked separately", "--actor", "hari"]);
+  assert.match(acceptedOut, /Record it only when the user explicitly accepted the finding\./);
   assert.match(acceptedOut, /READY on this HEAD/);
   assert.doesNotMatch(acceptedOut, /Intent Playback|Field Report saved:/);
   assert.match(acceptedOut, /Questions for the user/);
   assert.match(acceptedOut, /Keep default port 4177\?/);
 
-  // R5: earlier CRR NO_GO does NOT block fr gate open!
+  // R5 & P3: earlier CRR NO_GO does NOT block fr gate open, and per-seat Findings/Unresolved lines appear!
   const gateOpenOut = await run(["gate", "open"]);
   assert.match(gateOpenOut, /READY on this HEAD/);
   assert.match(gateOpenOut, /Field Report does not open the pull request\./);
   assert.match(gateOpenOut, /by rev-1/);
+  assert.match(gateOpenOut, /Findings: Unlikely edge case/, "P3: per-seat Findings line");
+  assert.match(gateOpenOut, /Unresolved: Open follow-up/, "P3: per-seat Unresolved line");
   assert.match(gateOpenOut, /Signals: necessity necessary/);
   assert.match(gateOpenOut, /Keep default port 4177\?/);
 
@@ -240,9 +249,10 @@ test("L1, L2, L3 & L6: end-to-end scripts/install.mjs preserves v2 projects, cle
   await writeFile(path.join(stateRoot, "config.json"), JSON.stringify({ schemaVersion: 2 }));
   await writeFile(path.join(stateRoot, "projects", "demo.json"), JSON.stringify({ id: "demo", label: "Demo", repoPath: projectRepo }));
 
-  // Seed only .claude + stale host-onboarding.md (absent codex/cursor/agy/devin)
-  await exec("mkdir", ["-p", path.join(home, ".claude"), path.join(home, ".local", "share", "field-report")]);
+  // Seed only .claude + stale host-onboarding.md + leftover ~/.cursor/rules/field-report.mdc (absent codex/agy/devin)
+  await exec("mkdir", ["-p", path.join(home, ".claude"), path.join(home, ".local", "share", "field-report"), path.join(home, ".cursor", "rules")]);
   await writeFile(path.join(home, ".local", "share", "field-report", "host-onboarding.md"), "stale\n");
+  await writeFile(path.join(home, ".cursor", "rules", "field-report.mdc"), "legacy cursor rule\n");
 
   const installScript = path.resolve("scripts/install.mjs");
   const out = (await exec(process.execPath, [installScript], {
@@ -258,9 +268,10 @@ test("L1, L2, L3 & L6: end-to-end scripts/install.mjs preserves v2 projects, cle
 
   assert.match(out, /NOTICE: Moved legacy v2 workstream state aside:/);
   assert.match(out, /NOTICE: Preserved 1 registered project\(s\).*demo/);
-  assert.match(out, /MODIFIED .*host-onboarding\.md: removed stale legacy onboarding file/);
+  assert.match(out, /MODIFIED .*host-onboarding\.md: removed stale legacy file/);
+  assert.match(out, /MODIFIED .*field-report\.mdc: removed stale legacy file/);
   assert.match(out, /MODIFIED .*pre-commit \(demo\): removed Field Report pre-commit hook and restored \.field-report-preserved/);
-  assert.match(out, /skipped absent hosts: codex, cursor, devin, agy/);
+  assert.match(out, /skipped absent hosts: codex, devin, agy/);
 
   assert.equal(await readFile(hook, "utf8"), "#!/bin/sh\necho user-hook\n");
   await assert.rejects(readFile(path.join(home, ".codex", "hooks.json"), "utf8"));

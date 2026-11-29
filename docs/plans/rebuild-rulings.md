@@ -146,3 +146,29 @@ Everything below remains strictly subject to **`R1` ("The user's word always rul
 - **`C8` (Audit §3.2 — Removing workstream `--claim` / `--outcome`):** **Accept**; adjust TRR prompt's `"Claim is context"` (`1c0de7a:docs/fr-workflow.md:52`) to `"Branch and commit messages are context, not a product contract"`.
 - **`C9` (Audit §3.3 — Removing workstream CRUD/status/events & `fr context` -> `fr status`):** **Accept**, and restore `1c0de7a:bin/fr.mjs:325`'s closing reminder line on `fr status` (adapted for branch-keyed `fr` and `R1`).
 - **`C10` (Audit §3.4 & §3.5 — Deleting `repo-coordinator` / `workstream-orchestrator` skills & `fr review bind`):** **Accept.**
+
+---
+
+## Round 3 Polish Resolutions (Confirmed by User)
+
+- **`P1` (Intent brief & `--notes` label):** Remove `"do not flag work deferred to other branches/PRs as missing"` and the `"Builder Technical Rationale"` heading from `src/runner.mjs`; keep R8's neutral wording (*"A single session's prompts may cover multiple branches or PRs."*). Render `--notes` **only when explicitly passed**, labelled verbatim: `"Owner notes (written by the builder; not user words, not a contract)"`.
+- **`P2` (`unrequested scope`):** Remove `unrequested scope` from the shared all-seats blocking `findings` list in `mrrGuidance` (`src/runner.mjs`); keep scope drift as a scored signal (`scopeDrift`) and the `intent` seat's job, matching `main`.
+- **`P3` (Restore 5 `main` items):**
+  - Per-seat `Findings:` and `Unresolved:` lines in gate and status output (`1c0de7a:bin/fr.mjs:187-188`);
+  - `"A fresh subagent is independent even when it uses the builder's model."` in review briefs (`1c0de7a:bin/fr.mjs:167`);
+  - Design rubric phrase `"whether you would select the mechanism from scratch"` and intent rubric phrases `"assumptions about requirements they do not state"` and `"behavior a user would not expect"` (`1c0de7a:bin/fr.mjs:152-153`);
+  - `fr accept` reminder `"Record it only when the user explicitly accepted the finding."`;
+  - Cursor launcher note `"Record the stream's final type=result object"`.
+- **`P4` (Antigravity plugin skill dirs):** Never delete real non-symlink directories in `~/.gemini/config/plugins/field-report/skills` — refuse (matching `main`'s `linkSkills` behavior across all hosts).
+- **`P5` (Hard-cut leftovers):**
+  - Drop silent renaming of legacy `delegationId`/`reviewerTaskId` fields;
+  - Do not store sessionless prompts under `"default"` (skip writing when no session ID is present);
+  - Remove leftover `~/.cursor/rules/field-report.mdc` on install (`R3`).
+- **`P6` (Small fixes & Devin read-only guarantee):**
+  - Replace `"R1"` references in shipped docs/skills with plain English;
+  - Label Devin prompt-submit records `host: "devin"` (not `"claude"`);
+  - Verify `devin` CLI permission flags/rules in `bin/fr-devin-review.mjs` so unlisted `Exec` commands and any file writes are explicitly denied; if `devin` cannot enforce that under `--permission-mode auto`, do not pass `--permission-mode auto`.
+- **`P7` (`intent` Q1 & Q2):**
+  - `fr doctor` warns (read-only) on any hook file (including `core.hooksPath` hook managers) that invokes `fr gate checkout` or `fr gate commit`;
+  - CLI `fr mrr` (and `fr crr`) skips `launch: "native"` entries in a seat's list to run the first CLI-launchable entry instead of throwing (only throwing if every configured model on that seat is `native`, pointing to `--brief`/`--record`).
+- **`P8` (Accepted remaining Round 2 cold-audit items):** Accept §1.1–1.4, §1.8–1.11, §2.4–2.5, and §3 edges as listed in `cold-audit-v2-raw.txt`.

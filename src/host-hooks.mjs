@@ -33,14 +33,15 @@ function emptyHookOutput({ isCursorPrompt = false } = {}) {
 
 // Passive, non-blocking host hook handler (R2, R3, R8).
 // Every hook path ALWAYS exits 0 (even on internal errors) so a hook can never block tool execution.
-export async function handleHostHook(event, rawStdin, { store, cwd = process.cwd(), env = process.env } = {}) {
+export async function handleHostHook(event, rawStdin, { store, cwd = process.cwd(), env = process.env, host = null } = {}) {
   let payload = {};
   try { payload = JSON.parse(String(rawStdin || "").trim() || "{}"); } catch { payload = {}; }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) payload = {};
 
   const eventName = String(payload.hook_event_name || payload.hookEventName || payload.event || "");
-  const isAntigravity = Boolean(payload.hookEventName || Array.isArray(payload.workspacePaths) || payload.toolCall);
+  const isAntigravity = host === "agy" || Boolean(payload.hookEventName || Array.isArray(payload.workspacePaths) || payload.toolCall);
   const isCursor = !isAntigravity && (
+    host === "cursor" ||
     eventName === "sessionStart" ||
     eventName === "preCompact" ||
     eventName === "beforeSubmitPrompt" ||
@@ -52,7 +53,7 @@ export async function handleHostHook(event, rawStdin, { store, cwd = process.cwd
       return emptyHookOutput({ isCursorPrompt: isCursor && event === "prompt-submit" });
     }
     if (event === "prompt-submit") {
-      await capturePromptFromHook(rawStdin, { store, cwd: payload.cwd || null, env }).catch(() => {});
+      await capturePromptFromHook(rawStdin, { store, cwd: payload.cwd || null, env, host }).catch(() => {});
       return emptyHookOutput({ isCursorPrompt: isCursor });
     }
 
@@ -142,7 +143,7 @@ function isOurHookGroup(group) {
   return Array.isArray(group?.hooks) && group.hooks.some((h) => String(h?.command || "").includes(HOOK_MARKER));
 }
 
-function buildGroupHooks(priorHooks, frBin, specs) {
+function buildGroupHooks(priorHooks, frBin, specs, hostName = null) {
   const hooks = priorHooks && typeof priorHooks === "object" && !Array.isArray(priorHooks) ? { ...priorHooks } : {};
   // Strip any legacy PreToolUse entries we previously installed; never install PreToolUse (R2).
   if (Array.isArray(hooks.PreToolUse)) {
@@ -150,11 +151,12 @@ function buildGroupHooks(priorHooks, frBin, specs) {
     if (kept.length) hooks.PreToolUse = kept;
     else delete hooks.PreToolUse;
   }
+  const hostSuffix = hostName ? ` --host ${hostName}` : "";
   for (const { eventName, matcher, sub } of specs) {
     const prior = Array.isArray(hooks[eventName]) ? hooks[eventName].filter((item) => !isOurHookGroup(item)) : [];
     const entry = {
       ...(matcher ? { matcher } : {}),
-      hooks: [{ type: "command", command: `${quote(frBin)} _hook ${sub}` }]
+      hooks: [{ type: "command", command: `${quote(frBin)} _hook ${sub}${hostSuffix}` }]
     };
     hooks[eventName] = [...prior, entry];
   }
@@ -183,7 +185,7 @@ export async function installHostHooks({ frBin, repoRoot = null, home = os.homed
     codex.hooks = buildGroupHooks(codex.hooks, frBin, [
       { eventName: "SessionStart", matcher: "startup|clear|compact", sub: "session-start" },
       { eventName: "UserPromptSubmit", matcher: "", sub: "prompt-submit" }
-    ]);
+    ], "codex");
     await writeJsonAtomic(codexHooksPath, codex);
     modified.push(codexHooksPath);
   }
@@ -199,7 +201,7 @@ export async function installHostHooks({ frBin, repoRoot = null, home = os.homed
       { eventName: "SessionStart", matcher: "", sub: "session-start" },
       { eventName: "PreCompact", matcher: "", sub: "session-start" },
       { eventName: "UserPromptSubmit", matcher: "", sub: "prompt-submit" }
-    ]);
+    ], "claude");
     await writeJsonAtomic(claudeSettingsPath, claude);
     modified.push(claudeSettingsPath);
   }
@@ -284,7 +286,7 @@ export async function installHostHooks({ frBin, repoRoot = null, home = os.homed
       { eventName: "SessionStart", matcher: "", sub: "session-start" },
       { eventName: "PostCompaction", matcher: "", sub: "session-start" },
       { eventName: "UserPromptSubmit", matcher: "", sub: "prompt-submit" }
-    ]);
+    ], "devin");
     await writeJsonAtomic(devinConfigPath, devin, { mode: devinMode });
     modified.push(devinConfigPath);
   }

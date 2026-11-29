@@ -47,11 +47,19 @@ test("R3 & L8: linkSkills installs the 4 canonical skills, removes legacy skills
   const brrSkill = await readFile(path.join(runtimeRoot, "skills", "brr", "SKILL.md"), "utf8");
   assert.match(brrSkill.split("---")[1], /not for a single PR/);
 
-  // Non-symlink outside own plugin dir refuses overwrite
+  // Non-symlink refuses overwrite on every host, including ~/.gemini/config/plugins/field-report/skills (P4)
   const nonLinkHome = await mkdtemp(path.join(os.tmpdir(), "fr-install-nonlink-"));
   t.after(() => rm(nonLinkHome, { recursive: true, force: true }));
   await mkdir(path.join(nonLinkHome, ".claude", "skills", "field-report"), { recursive: true });
   await assert.rejects(linkSkills(runtimeRoot, nonLinkHome), /Refusing to replace non-symlink/);
+
+  const agyNonLinkHome = await mkdtemp(path.join(os.tmpdir(), "fr-install-agy-nonlink-"));
+  t.after(() => rm(agyNonLinkHome, { recursive: true, force: true }));
+  const realAgySkill = path.join(agyNonLinkHome, ".gemini", "config", "plugins", "field-report", "skills", "field-report");
+  await mkdir(realAgySkill, { recursive: true });
+  await writeFile(path.join(realAgySkill, "custom.md"), "do not delete\n");
+  await assert.rejects(linkSkills(runtimeRoot, agyNonLinkHome), /Refusing to replace non-symlink/);
+  assert.equal(await readFile(path.join(realAgySkill, "custom.md"), "utf8"), "do not delete\n");
 });
 
 test("R3 & L3: removeLegacyHostRules strips marker blocks plus bulleted/unbulleted onboarding lines, and removeLegacyOnboardingFiles cleans stale share files", async (t) => {
@@ -81,6 +89,9 @@ test("R3 & L3: removeLegacyHostRules strips marker blocks plus bulleted/unbullet
   await mkdir(shareDir, { recursive: true });
   await writeFile(path.join(shareDir, "host-onboarding.md"), "# Stale v2 onboarding\n");
   await writeFile(path.join(shareDir, "cursor-onboarding.py"), "print('stale')\n");
+  const cursorRulesDir = path.join(home, ".cursor", "rules");
+  await mkdir(cursorRulesDir, { recursive: true });
+  await writeFile(path.join(cursorRulesDir, "field-report.mdc"), "legacy cursor rule\n");
 
   const edits = await removeLegacyHostRules(home);
   assert.equal(edits.length, 2);
@@ -94,8 +105,9 @@ test("R3 & L3: removeLegacyHostRules strips marker blocks plus bulleted/unbullet
   assert.match(codexAfter, /- Keep my Context7 rules\./);
 
   const removedShare = await removeLegacyOnboardingFiles(home);
-  assert.equal(removedShare.length, 2);
+  assert.equal(removedShare.length, 3, "L3 & P5: removes host-onboarding.md, cursor-onboarding.py, and ~/.cursor/rules/field-report.mdc");
   await assert.rejects(access(shareDir));
+  await assert.rejects(access(path.join(cursorRulesDir, "field-report.mdc")));
 });
 
 test("L1: cleanupLegacyPreCommitHooks removes FR-managed pre-commit hooks, restores .field-report-preserved, and leaves user hooks untouched", async (t) => {

@@ -223,10 +223,13 @@ export async function doctor({
       add("warn", label, `legacy static Field Report marker block still present in ${file}; run fr init or node scripts/install.mjs to remove it`);
     }
   }
-  for (const staleName of ["host-onboarding.md", "cursor-onboarding.py"]) {
-    const stalePath = path.join(home, ".local", "share", "field-report", staleName);
+  for (const [staleLabel, stalePath] of [
+    ["legacy host-onboarding.md", path.join(home, ".local", "share", "field-report", "host-onboarding.md")],
+    ["legacy cursor-onboarding.py", path.join(home, ".local", "share", "field-report", "cursor-onboarding.py")],
+    ["legacy cursor rule", path.join(home, ".cursor", "rules", "field-report.mdc")]
+  ]) {
     if (await probe.exists(stalePath)) {
-      add("warn", `legacy ${staleName}`, `stale ${stalePath} still present; run fr init or node scripts/install.mjs to remove it`);
+      add("warn", staleLabel, `stale ${stalePath} still present; run fr init or node scripts/install.mjs to remove it`);
     }
   }
 
@@ -330,11 +333,36 @@ export async function doctor({
     seenCommonDirs.set(commonDir, project.id);
 
     const hookRes = await probe.run("git", ["rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-commit"], { cwd: project.repoPath });
-    const hook = hookRes.code === 0 ? hookRes.stdout.trim() : null;
-    const hookBody = hook ? await probe.read(hook) : null;
-    if (hookBody && (/field-report-(?:commit-gate|managed-pre-commit):/.test(hookBody) || /\bfr\b.*\bgate (?:checkout|commit)\b/.test(hookBody))) {
-      add("warn", label, `legacy Field Report git pre-commit hook still present at ${hook}; run fr init --host-hooks or node scripts/install.mjs to remove FR-managed hooks (or edit user-owned hooks)`);
-    } else {
+    const primaryHook = hookRes.code === 0 ? hookRes.stdout.trim() : null;
+    const candidateHooks = new Set();
+    if (primaryHook) {
+      candidateHooks.add(primaryHook);
+      const hooksDir = path.dirname(primaryHook);
+      for (const entry of (await probe.list(hooksDir)) || []) {
+        if (entry.endsWith(".sample") || entry.endsWith(".field-report-preserved")) continue;
+        candidateHooks.add(path.join(hooksDir, entry));
+      }
+    }
+    candidateHooks.add(path.join(commonDir, "hooks", "pre-commit"));
+    candidateHooks.add(path.join(project.repoPath, ".husky", "pre-commit"));
+    candidateHooks.add(path.join(project.repoPath, ".lefthook", "pre-commit"));
+    for (const cfgName of ["lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".pre-commit-config.yaml"]) {
+      candidateHooks.add(path.join(project.repoPath, cfgName));
+    }
+
+    let warnedHook = false;
+    for (const hookFile of candidateHooks) {
+      const hookBody = await probe.read(hookFile);
+      if (!hookBody) continue;
+      if (/field-report-(?:commit-gate|managed-pre-commit):/.test(hookBody)) {
+        add("warn", label, `legacy Field Report git pre-commit hook still present at ${hookFile}; run fr init --host-hooks or node scripts/install.mjs to remove it`);
+        warnedHook = true;
+      } else if (/\bfr\b[^\n]*\bgate\s+(?:checkout|commit)\b/.test(hookBody)) {
+        add("warn", label, `hook file ${hookFile} invokes 'fr gate checkout'/'fr gate commit' (removed in branch-keyed Field Report); edit ${hookFile} to remove that command`);
+        warnedHook = true;
+      }
+    }
+    if (!warnedHook) {
       add("ok", label, project.repoPath);
     }
   }
