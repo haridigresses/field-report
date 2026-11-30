@@ -37,16 +37,17 @@ test("settings page shows the shipped defaults until a config is saved, then sav
     assert.deepEqual(initial.roles, ["correctness", "design", "intent"]);
     assert.deepEqual(Object.keys(initial.purposes), initial.roles, "every seat has a purpose to show");
 
-    const config = { ...initial.raw, seats: { ...initial.raw.seats, design: { models: [{ id: "gemini-4-neon", launch: "cursor", cliModel: "gemini-4-neon-high" }] } } };
+    assert.deepEqual(Object.keys(initial.placeholders), ["prompt", "output", "repo", "model", "diff"]);
+    const config = { ...initial.raw, seats: { ...initial.raw.seats, design: ["gemini-4-neon"] } };
     const saved = await post(JSON.stringify(config));
     assert.equal(saved.status, 200);
     assert.equal((await saved.json()).exists, true);
     assert.deepEqual(JSON.parse(await readFile(file, "utf8")), config);
 
-    const broken = { ...config, seats: { ...config.seats, "intent": { models: [] } } };
+    const broken = { ...config, seats: { ...config.seats, intent: [] } };
     const rejected = await post(JSON.stringify(broken));
     assert.equal(rejected.status, 400);
-    assert.match((await rejected.json()).error, /intent needs a non-empty models list/);
+    assert.match((await rejected.json()).error, /seats\.intent must list at least one model id/);
     assert.deepEqual(JSON.parse(await readFile(file, "utf8")), config, "a rejected save leaves the file alone");
   } finally { server.close(); }
 });
@@ -83,12 +84,12 @@ test("saving writes through a symlinked config instead of replacing the link", a
   const link = path.join(dir, "config.json");
   await writeFile(real, await readFile(EXAMPLE_SEATS, "utf8"));
   await symlink(real, link);
-  const { saveSeatConfig } = await import("../src/seats.mjs");
+  const { saveConfig } = await import("../src/seats.mjs");
   const example = JSON.parse(await readFile(EXAMPLE_SEATS, "utf8"));
-  const raw = { ...example, seats: { ...example.seats, design: { models: [{ id: "gemini-4-neon", launch: "cursor" }] } } };
-  await saveSeatConfig(raw, link);
+  const raw = { ...example, seats: { ...example.seats, design: ["gemini-4-neon"] } };
+  await saveConfig(raw, link);
   assert.equal((await lstat(link)).isSymbolicLink(), true);
-  assert.equal(JSON.parse(await readFile(real, "utf8")).seats.design.models[0].id, "gemini-4-neon");
+  assert.equal(JSON.parse(await readFile(real, "utf8")).seats.design[0], "gemini-4-neon");
 });
 
 test("projects can be edited and removed from the settings page", async () => {
@@ -124,16 +125,4 @@ test("projects can be edited and removed from the settings page", async () => {
     assert.equal(root.status, 302);
     assert.equal(root.headers.get("location"), "/settings");
   } finally { server.close(); }
-});
-
-test("model suggestions combine the account's Cursor models with configured ones", async () => {
-  const { modelSuggestions } = await import("../src/server.mjs");
-  const probe = { run: async () => ({ code: 0, stdout: "Available models\n\nauto - Auto\ngrok-4.6-high - Grok 4.6 High\nclaude-opus-5-5 - Opus\n" }) };
-  const config = { seats: { intent: { models: [{ id: "claude-fable-5-1", launch: "claude" }] } } };
-  const result = await modelSuggestions({ probe, configs: [config] });
-  assert.deepEqual(result.byLaunch.claude, [{ id: "claude-fable-5-1", cliModel: null }]);
-  assert.deepEqual(result.byLaunch.cursor, [{ id: "auto", cliModel: null }, { id: "grok-4.6", cliModel: "grok-4.6-high" }, { id: "claude-opus-5-5", cliModel: null }]);
-  assert.equal(result.cursorError, null);
-  const missing = await modelSuggestions({ probe: { run: async () => ({ code: "ENOENT", stdout: "" }) }, configs: [] });
-  assert.equal(missing.cursorError, "cursor-agent is not installed");
 });

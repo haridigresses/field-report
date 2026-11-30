@@ -7,51 +7,66 @@ import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 import { EXAMPLE_SEATS } from "./support/seats.mjs";
-import { parseSeatConfig, seatConfig, seatFor, useSeatConfig } from "../src/seats.mjs";
+import { launchCommand, loadConfig, parseConfig, useConfig } from "../src/seats.mjs";
 
 const exec = promisify(execFile);
-const cli = path.resolve("bin/fr.mjs");
 const example = JSON.parse(await readFile(EXAMPLE_SEATS, "utf8"));
 const clone = () => structuredClone(example);
-const neon = { models: [{ id: "gemini-4-neon", launch: "cursor", cliModel: "gemini-4-neon-high" }] };
-const withNeon = () => ({ ...clone(), seats: { ...clone().seats, "design": neon } });
 
-test("the example config seats the three-lab default panel", () => {
-  const config = parseSeatConfig(example);
-  assert.deepEqual(Object.fromEntries(Object.entries(config.seats).map(([role, seat]) => [role, seat.models.map((model) => model.id)])), {
-    "correctness": ["gpt-6-astra", "gpt-5.6-sol"],
-    "design": ["grok-4.6"],
-    "intent": ["claude-opus-5-5", "claude-fable-5-1", "claude-fable-5"]
+test("the example config seats a three-lab panel and ships five launch commands", () => {
+  const config = parseConfig(example);
+  assert.deepEqual(config.seats, {
+    correctness: ["gpt-6-astra", "gpt-5.6-sol"],
+    design: ["grok-4.6"],
+    intent: ["claude-opus-5-5", "claude-fable-5-1", "claude-fable-5"]
   });
+  const commands = Object.values(config.models).map((model) => model.launch).join("\n");
+  for (const cli of [/codex exec .*-s read-only --ignore-user-config/, /fr-cursor-review --model cursor-grok-4\.6-high/, /claude --print .*--strict-mcp-config --mcp-config '\{"mcpServers":\{\}\}'/, /agy --mode plan --sandbox/, /devin --permission-mode auto/]) assert.match(commands, cli);
+  assert.doesNotMatch(commands, /claude-aws/);
 });
 
-test("config file rejects malformed seats", () => {
-  const broken = (edit) => { const raw = clone(); edit(raw); return () => parseSeatConfig(raw); };
-  assert.throws(broken((raw) => { raw.schemaVersion = 2; }), /schemaVersion must be 1/);
-  assert.throws(broken((raw) => { delete raw.seats["intent"]; }), /missing seat intent/);
-  assert.throws(broken((raw) => { raw.seats["cheap-review"] = neon; }), /unknown seat cheap-review/);
-  assert.throws(broken((raw) => { raw.seats["fable-challenge"] = raw.seats.intent; delete raw.seats.intent; }), /seats were renamed \(.*fable-challenge → intent\); rename the keys in /);
-  assert.throws(broken((raw) => { raw.seats["design"] = { models: [] }; }), /needs a non-empty models list/);
-  assert.throws(broken((raw) => { raw.seats["design"].models.push({ id: "grok-4.6", launch: "cursor", cliModel: "cursor-grok-4.6-high" }); }), /lists a model twice/);
-  assert.throws(broken((raw) => { raw.seats["design"] = { models: [{ id: "gpt-6-astra", launch: "cursor" }] }; }), /gpt-6-astra launches differently in two seats/);
-  assert.throws(broken((raw) => { raw.seats["design"] = { models: [{ id: "gemini-4-neon-high", launch: "cursor" }] }; }), /bare model id without a cursor- prefix or effort suffix/);
-  assert.throws(broken((raw) => { raw.seats["design"].models[0].launch = "ssh"; }), /launch must be one of codex, claude, cursor/);
-  assert.throws(broken((raw) => { raw.seats["design"].accept = "listed"; }), /unknown key "accept"/);
-  assert.throws(broken((raw) => { raw.seats["design"].models[0].cliModel = "grok; rm -rf ~"; }), /cliModel must be one token/);
-  assert.throws(broken((raw) => { raw.providers = {}; }), /unknown key "providers"/);
-  assert.throws(broken((raw) => { raw.seats["design"].models[0].id = " "; }), /models\[0\]\.id is missing/);
+test("the config rejects malformed models and seats, and names the old format", () => {
+  const broken = (edit) => { const raw = clone(); edit(raw); return () => parseConfig(raw); };
+  assert.throws(broken((raw) => { raw.schemaVersion = 1; }), /old config format .*no migration/);
+  assert.throws(broken((raw) => { raw.schemaVersion = 3; }), /schemaVersion must be 2/);
+  assert.throws(broken((raw) => { raw.models = {}; }), /models is empty/);
+  assert.throws(broken((raw) => { raw.models["bad id"] = { launch: "x" }; }), /must be one token/);
+  assert.throws(broken((raw) => { raw.models["grok-4.6"].launch = " "; }), /launch must be the command/);
+  assert.throws(broken((raw) => { raw.models["grok-4.6"].launch = "x {promt}"; }), /uses \{promt\}; placeholders are \{prompt\}/);
+  assert.throws(broken((raw) => { raw.models["grok-4.6"].kind = "cursor"; }), /unknown key "kind"/);
+  assert.throws(broken((raw) => { delete raw.seats.intent; }), /seats\.intent must list at least one model id/);
+  assert.throws(broken((raw) => { raw.seats.design = ["not-a-model"]; }), /seats\.design lists "not-a-model", which is not in models/);
+  assert.throws(broken((raw) => { raw.seats.design = ["grok-4.6", "grok-4.6"]; }), /lists a model twice/);
+  assert.throws(broken((raw) => { raw.seats["cheap-review"] = ["grok-4.6"]; }), /unknown seat cheap-review/);
+  assert.throws(broken((raw) => { raw.plans = {}; }), /unknown key "plans"/);
 });
 
-test("plans in the config file fail with a pointer to per-project plan homes", () => {
-  assert.throws(() => parseSeatConfig({ ...clone(), plans: { home: "ref" } }), /plans moved to each project; .*fr project update <id> --plans/);
+test("a launch command fills placeholders, quoting paths and leaving JSON braces alone", async () => {
+  try {
+    useConfig({ schemaVersion: 2, models: { m: { launch: `cd {repo} && tool --model {model} --allow "Bash({diff})" --cfg '{"mcpServers":{}}' < {prompt} > {output}` } }, seats: { correctness: ["m"], design: ["m"], intent: ["m"] } });
+    const command = launchCommand("m", { repo: "/tmp/it's here", prompt: "/s/p.md", output: "/s/p.out", diff: "git diff a b --" });
+    assert.equal(command, `cd '/tmp/it'"'"'s here' && tool --model m --allow "Bash(git diff a b --)" --cfg '{"mcpServers":{}}' < '/s/p.md' > '/s/p.out'`);
+    assert.equal(launchCommand("unknown", {}), null);
+    // The quoted path survives a real shell.
+    assert.equal((await exec("sh", ["-c", `cd '/' && echo {repo}`.replace("{repo}", "'/tmp/it'\"'\"'s here'")])).stdout.trim(), "/tmp/it's here");
+  } finally { useConfig(null); }
 });
 
 test("a missing config file explains how to create one", () => {
   const previous = process.env.FIELD_REPORT_CONFIG;
   try {
     process.env.FIELD_REPORT_CONFIG = path.join(os.tmpdir(), "fr-no-such-config.json");
-    useSeatConfig(null);
-    assert.throws(() => seatConfig(), /No Field Report config at .*fr-no-such-config\.json\. Copy config\/config\.example\.json/);
-  } finally { process.env.FIELD_REPORT_CONFIG = previous; useSeatConfig(null); }
+    useConfig(null);
+    assert.throws(() => loadConfig(), /No Field Report config at .*fr-no-such-config\.json\. Copy .*config\.example\.json/);
+  } finally { process.env.FIELD_REPORT_CONFIG = previous; useConfig(null); }
 });
 
+test("fr seats prints the panel and the unseated models", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "fr-seats-cli-"));
+  const file = path.join(dir, "config.json");
+  await writeFile(file, JSON.stringify(clone()));
+  const { stdout } = await exec(process.execPath, [path.resolve("bin/fr.mjs"), "seats"], { env: { ...process.env, FIELD_REPORT_CONFIG: file } });
+  assert.match(stdout, new RegExp(`Config: ${file}`));
+  assert.match(stdout, /^intent: claude-opus-5-5 \(default\), claude-fable-5-1, claude-fable-5$/m);
+  assert.match(stdout, /^also configured \(CRR, or add to a seat\): gemini-4-neon, swe-2-1$/m);
+});

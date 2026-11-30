@@ -10,9 +10,12 @@ showTab();
 
 const statusEl = document.querySelector("#status");
 const sourceEl = document.querySelector("#source");
+const modelsEl = document.querySelector("#models");
+const placeholdersEl = document.querySelector("#placeholders");
 let roles = [];
 let purposes = {};
-let launchers = [];
+// Rows keep insertion order; seats hold model ids.
+let models = [];
 let seats = {};
 
 const escape = (value = "") => String(value).replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
@@ -22,27 +25,36 @@ function status(text, kind = "") { statusEl.textContent = text; statusEl.classNa
 function load(data) {
   roles = data.roles || roles;
   purposes = data.purposes || purposes;
-  launchers = data.launchers || launchers;
-  const raw = data.raw || { seats: {} };
-  seats = Object.fromEntries(roles.map((role) => [role, (Array.isArray(raw.seats?.[role]?.models) ? raw.seats[role].models : []).filter((model) => model && typeof model === "object").map((model) => ({ id: model.id || "", launch: model.launch || launchers[0], cliModel: model.cliModel || "" }))]));
+  const raw = data.raw || {};
+  models = Object.entries(raw.models && typeof raw.models === "object" ? raw.models : {}).map(([id, entry]) => ({ id, launch: entry?.launch || "" }));
+  seats = Object.fromEntries(roles.map((role) => [role, Array.isArray(raw.seats?.[role]) ? raw.seats[role].map(String) : []]));
+  if (data.placeholders) placeholdersEl.innerHTML = Object.entries(data.placeholders).map(([name, text]) => `<div><dt><code>{${escape(name)}}</code></dt><dd>${escape(text)}</dd></div>`).join("");
   sourceEl.textContent = data.exists ? `Editing ${data.path}` : `No config at ${data.path} yet. These are the shipped defaults; Save creates the file.`;
   render();
   if (data.error) status(`The file on disk has a problem: ${data.error}`, "warn");
 }
 
-
 function render() {
+  modelsEl.innerHTML = `
+    <table>
+      <thead><tr><th>Model id</th><th>Launch command</th><th></th></tr></thead>
+      <tbody>${models.map((model, index) => `
+        <tr data-index="${index}">
+          <td><input data-field="id" value="${escape(model.id)}" placeholder="e.g. claude-opus-5-5" aria-label="Model id"></td>
+          <td><textarea data-field="launch" rows="2" aria-label="Launch command">${escape(model.launch)}</textarea></td>
+          <td class="actions"><button data-action="remove-model" aria-label="Remove">Remove</button></td>
+        </tr>`).join("")}
+      </tbody>
+    </table>
+    <button data-action="add-model">Add model</button>`;
   seatsEl.innerHTML = roles.map((role) => `
     <h3>${escape(role)}</h3>
     <p class="quiet">${escape(purposes[role] || "")}</p>
     <table>
-      <thead><tr><th></th><th>Model id</th><th>Launch</th><th>CLI model (optional)</th><th></th></tr></thead>
-      <tbody>${seats[role].map((model, index) => `
+      <tbody>${seats[role].map((id, index) => `
         <tr data-role="${escape(role)}" data-index="${index}">
           <td class="quiet">${index === 0 ? "default" : "fallback"}</td>
-          <td><input data-field="id" list="ids-${escape(model.launch)}" value="${escape(model.id)}" placeholder="e.g. claude-opus-5-5" aria-label="Model id"></td>
-          <td><select data-field="launch" aria-label="Launch">${launchers.map((launch) => `<option ${launch === model.launch ? "selected" : ""}>${escape(launch)}</option>`).join("")}</select></td>
-          <td><input data-field="cliModel" list="cli-${escape(model.launch)}" value="${escape(model.cliModel)}" placeholder="same as id" aria-label="CLI model"></td>
+          <td><select data-field="seat" aria-label="Model">${[...new Set([id, ...models.map((model) => model.id)])].map((option) => `<option ${option === id ? "selected" : ""}>${escape(option)}</option>`).join("")}</select></td>
           <td class="actions">
             <button data-action="up" ${index === 0 ? "disabled" : ""} aria-label="Move up">↑</button>
             <button data-action="down" ${index === seats[role].length - 1 ? "disabled" : ""} aria-label="Move down">↓</button>
@@ -54,43 +66,36 @@ function render() {
     <button data-action="add" data-role="${escape(role)}">Add model</button>`).join("");
 }
 
-seatsEl.addEventListener("input", (event) => {
-  const row = event.target.closest("tr[data-role]");
+modelsEl.addEventListener("input", (event) => {
+  const row = event.target.closest("tr[data-index]");
   if (!row || !event.target.dataset.field) return;
-  const model = seats[row.dataset.role][Number(row.dataset.index)];
+  const model = models[Number(row.dataset.index)];
+  const previous = model.id;
   model[event.target.dataset.field] = event.target.value;
-  // Suggestions follow the launch; picking a suggested id fills its CLI model.
-  // CLI model names belong to one launcher; a new launcher starts from the id.
-  if (event.target.dataset.field === "launch") { model.cliModel = ""; return render(); }
-  if (event.target.dataset.field === "id") {
-    // Fill the CLI model from a suggestion, and drop one filled for an earlier id.
-    const known = suggestions[model.launch] || [];
-    const match = known.find((item) => item.id === model.id && item.cliModel);
-    const wasSuggested = known.some((item) => item.cliModel === model.cliModel);
-    if (match && (!model.cliModel || wasSuggested)) model.cliModel = match.cliModel;
-    else if (!match && wasSuggested) model.cliModel = "";
-    row.querySelector('[data-field="cliModel"]').value = model.cliModel;
-  }
+  // A renamed model stays in the seats that list it.
+  if (event.target.dataset.field === "id") for (const role of roles) seats[role] = seats[role].map((id) => (id === previous ? model.id : id));
+});
+modelsEl.addEventListener("change", () => render());
+modelsEl.addEventListener("click", (event) => {
+  const action = event.target.dataset.action;
+  if (action === "add-model") models.push({ id: "", launch: "" });
+  if (action === "remove-model") models.splice(Number(event.target.closest("tr").dataset.index), 1);
+  if (action) render();
 });
 
-let suggestions = {};
-async function loadSuggestions() {
-  const response = await fetch("/api/models");
-  const data = await response.json();
-  if (!response.ok) return;
-  suggestions = data.byLaunch;
-  for (const [launch, models] of Object.entries(suggestions)) {
-    const ids = [...new Set(models.map((model) => model.id))];
-    document.querySelector(`#ids-${launch}`).innerHTML = ids.map((id) => `<option value="${escape(id)}">`).join("");
-    document.querySelector(`#cli-${launch}`).innerHTML = [...new Set(models.map((model) => model.cliModel).filter(Boolean))].map((id) => `<option value="${escape(id)}">`).join("");
-  }
-  if (data.cursorError) sourceEl.textContent += ` Cursor model suggestions unavailable: ${data.cursorError}.`;
-}
-
+seatsEl.addEventListener("change", (event) => {
+  const row = event.target.closest("tr[data-role]");
+  if (row && event.target.dataset.field === "seat") seats[row.dataset.role][Number(row.dataset.index)] = event.target.value;
+});
 seatsEl.addEventListener("click", (event) => {
   const action = event.target.dataset.action;
   if (!action) return;
-  if (action === "add") { seats[event.target.dataset.role].push({ id: "", launch: launchers[0], cliModel: "" }); return render(); }
+  if (action === "add") {
+    const list = seats[event.target.dataset.role];
+    const next = models.map((model) => model.id).find((id) => id && !list.includes(id));
+    if (next) list.push(next);
+    return render();
+  }
   const row = event.target.closest("tr[data-role]");
   const list = seats[row.dataset.role];
   const index = Number(row.dataset.index);
@@ -101,15 +106,11 @@ seatsEl.addEventListener("click", (event) => {
 });
 
 function draft() {
-  const raw = { schemaVersion: 1, seats: {} };
-  for (const role of roles) {
-    raw.seats[role] = { models: seats[role].map((model) => {
-      const entry = { id: model.id.trim(), launch: model.launch };
-      if (model.cliModel.trim() && model.cliModel.trim() !== entry.id) entry.cliModel = model.cliModel.trim();
-      return entry;
-    }) };
-  }
-  return raw;
+  return {
+    schemaVersion: 2,
+    models: Object.fromEntries(models.map((model) => [model.id.trim(), { launch: model.launch.trim() }])),
+    seats: Object.fromEntries(roles.map((role) => [role, [...seats[role]]]))
+  };
 }
 
 async function save() {
@@ -117,8 +118,8 @@ async function save() {
   const response = await fetch("/api/config", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(draft()) });
   const data = await response.json();
   if (!response.ok) { status(`Not saved: ${data.error}`, "warn"); return statusEl.scrollIntoView({ block: "nearest" }); }
-  load({ ...data, roles, purposes, launchers });
-  status("Saved. New review briefs use these models; recorded reviews keep theirs.", "good");
+  load({ ...data, roles, purposes });
+  status("Saved. New briefs use these models and commands; recorded reviews keep theirs.", "good");
   statusEl.scrollIntoView({ block: "nearest" });
 }
 for (const button of document.querySelectorAll(".save")) button.addEventListener("click", save);
@@ -208,4 +209,3 @@ projectsEl.addEventListener("click", async (event) => {
 const projectResponse = await fetch("/api/projects");
 const projectData = await projectResponse.json();
 if (projectResponse.ok) { projects = projectData.projects; todoServices = projectData.todoServices; planServices = projectData.planServices; renderProjects(); } else projectStatus(projectData.error, "warn");
-loadSuggestions();

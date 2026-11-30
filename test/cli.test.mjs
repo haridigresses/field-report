@@ -88,6 +88,7 @@ test("CRR briefs the staged tree, records against it, and never touches the MRR 
   const output = await fr(["crr"], ctx.repo, ctx.state);
   assert.match(output, new RegExp(`CRR of the staged tree ${tree.slice(0, 12)} on feature`));
   const { crr: id } = briefIds(output);
+  assert.doesNotMatch(output, /launch:/, "CRR without --model leaves the launch to the agent");
   const prompt = await readFile(path.join(ctx.state, "briefs", `${id}.md`), "utf8");
   assert.match(prompt, new RegExp(`git diff --no-ext-diff --no-textconv \\w{40} ${tree} --`));
   assert.match(prompt, /ask whether it should exist before asking whether it is built correctly/);
@@ -100,6 +101,8 @@ test("CRR briefs the staged tree, records against it, and never touches the MRR 
   assert.match(status, new RegExp(`CRR: NO_GO by any-local-model on staged tree ${tree.slice(0, 12)}.*Gap the author should fix`));
   assert.match(status, /MRR: BLOCKED\n- missing correctness review\n- missing design review\n- missing intent review/);
   assert.doesNotMatch(status, /missing crr/);
+  const configured = await fr(["crr", "--model", "claude-opus-5-5"], ctx.repo, ctx.state);
+  assert.match(configured, new RegExp(`launch: cd '.*' && claude --print .*Bash\\(git diff --no-ext-diff --no-textconv \\w{40} ${tree} --\\)`));
 });
 
 test("MRR briefs every seat; the intent seat carries commits, notes, the plan, and decisions", async () => {
@@ -112,6 +115,8 @@ test("MRR briefs every seat; the intent seat carries commits, notes, the plan, a
   const ids = briefIds(output);
   assert.deepEqual(Object.keys(ids), ["correctness", "design", "intent"]);
   assert.equal((output.match(/^  launch: /gm) || []).length, 3);
+  assert.match(output, new RegExp(`launch: cd '[^']+' && claude --print .*Bash\\(git diff --no-ext-diff --no-textconv \\w{40} \\w{40} --\\).* < '[^']+${ids.intent}\\.md' > '[^']+${ids.intent}\\.out'`));
+  assert.match(output, /other correctness models, if this one cannot start: gpt-5\.6-sol/);
   const intent = await readFile(path.join(ctx.state, "briefs", `${ids.intent}.md`), "utf8");
   for (const expected of [/Commit messages:\n- \w+ Add the feature\n  Body explains why\./, /Author's notes:\nOnly the CLI changes/, /Arc one ships the CLI/, /- Removing a project deletes its history/, new RegExp(`briefId="${ids.intent}"`)]) assert.match(intent, expected);
   const design = await readFile(path.join(ctx.state, "briefs", `${ids.design}.md`), "utf8");

@@ -6,8 +6,7 @@ import { fileURLToPath } from "node:url";
 import { normalizeReview, parseEnvelope } from "../src/envelope.mjs";
 import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, openReasons, readyLabel, REVIEW_ROLES, seatStatus, validateReview } from "../src/policy.mjs";
 import { ancestorHeads, checkout, commitMessages, crrTarget, diffInventory, gitCommonDir, inspectCommand, mrrTarget, projectFor, pullRequest } from "../src/repository.mjs";
-import { configSource, seatConfig, seatFor } from "../src/seats.mjs";
-import { claudeInvokeCommand, codexInvokeCommand, cursorReviewCommand } from "../src/machines.mjs";
+import { configSource, launchCommand, loadConfig } from "../src/seats.mjs";
 import { createStore, defaultStateRoot, destinationTarget } from "../src/store.mjs";
 import { doctor, formatDoctor } from "../src/doctor.mjs";
 
@@ -76,14 +75,6 @@ async function context() {
   return { project, state: await checkout() };
 }
 
-function launchFor(model, { prompt, target }) {
-  const entry = seatConfig() && Object.values(seatConfig().seats).flatMap((seat) => seat.models).find((item) => item.id === model);
-  if (!entry) return null;
-  if (entry.launch === "codex") return codexInvokeCommand({ promptFile: prompt, cwd: target.repoRoot, model });
-  if (entry.launch === "claude") return claudeInvokeCommand({ promptFile: prompt, cwd: target.repoRoot, baseSha: target.baseHead, headSha: target.head, model });
-  return cursorReviewCommand({ promptFile: prompt, model });
-}
-
 const ENVELOPE_SCORES = "scores {mergeReadiness, structuralRisk, implementationQuality, evidenceConfidence, outcomeConfidence}, each an integer 0-100, and scoreRationale with one concise string for each score";
 
 const RUBRIC = {
@@ -123,13 +114,14 @@ async function brief(project, target, { role, model, prior = [], intent = null }
   const value = { type: "brief", id: randomUUID().slice(0, 8), kind: target.kind, role, model, branch: target.branch, head: target.head, baseHead: target.baseHead, ...(target.tree ? { tree: target.tree } : {}), ...(prior.length ? { prior } : {}) };
   const files = await store.writePrompt(value.id, reviewPrompt(project, value, { inventory: await diffInventory(target), decisions: entries.filter((entry) => entry.type === "decision"), intent }));
   await store.append(project.id, target.branch, { ...value, prompt: files.prompt });
-  const launch = model ? launchFor(model, { ...files, target }) : null;
+  const launch = model ? launchCommand(model, { ...files, repo: target.repoRoot, diff: inspectCommand(value) }) : null;
   return [`${role}: brief ${value.id}${model ? `, model ${model}` : ""}`, `  prompt: ${files.prompt}`, `  output: ${files.output}`, ...(launch ? [`  launch: ${launch}`] : [])];
 }
 
 async function crr(flags) {
   const { project } = await context();
   const target = await crrTarget();
+  // CRR accepts any model; a configured one also gets its launch command.
   const lines = await brief(project, target, { role: "crr", model: optional(flags, "model") });
   lines.unshift(`CRR of the staged tree ${short(target.tree)} on ${target.branch}`);
   lines.push("Run the launch command, or hand the prompt file to a fresh subagent with no MCP servers. Then record the result: fr crr --record <output> [--brief <id>] [--model <id>]");
@@ -153,7 +145,7 @@ async function mrr(flags) {
   const intent = { commits: await commitMessages(target), notes: optional(flags, "notes"), plan };
   const lines = [`MRR of ${target.branch} at ${short(target.head)} against origin/${project.baseBranch} (${short(target.baseHead)})`];
   for (const role of roles) {
-    const models = seatFor(role).models.map((entry) => entry.id);
+    const models = loadConfig().seats[role];
     if (model && !models.includes(model)) throw new Error(`${model} is not a ${role} model (valid: ${models.join(", ")}); add it to seats.${role} in ${configSource()} to use it`);
     const prior = seatStatus(entries, role, { target, ancestors }).open.map(({ id, text: findingText }) => ({ id, text: findingText }));
     lines.push(...await brief(project, target, { role, model: model || models[0], prior, intent: role === "intent" ? intent : null }));
@@ -295,11 +287,13 @@ async function main() {
     lines = [`Recorded ${actor}'s acceptance of ${findingId} (${finding.role}). Record it only when the user explicitly accepted the finding.`];
   } else if (command === "project") lines = await project(positional[0], positional.slice(1), flags);
   else if (command === "seats") {
-    const config = seatConfig();
+    const config = loadConfig();
     lines = [`Config: ${configSource()}`];
-    for (const role of REVIEW_ROLES) lines.push(`${role}: ${config.seats[role].models.map((entry, index) => `${entry.id}${index === 0 ? " (default)" : ""}`).join(", ")}`);
+    for (const role of REVIEW_ROLES) lines.push(`${role}: ${config.seats[role].map((id, index) => `${id}${index === 0 ? " (default)" : ""}`).join(", ")}`);
+    const unseated = Object.keys(config.models).filter((id) => !REVIEW_ROLES.some((role) => config.seats[role].includes(id)));
+    if (unseated.length) lines.push(`also configured (CRR, or add to a seat): ${unseated.join(", ")}`);
   } else if (command === "doctor") {
-    const results = await doctor({ runtimeRoot, stateRoot: path.resolve(defaultStateRoot()), loadConfig: seatConfig });
+    const results = await doctor({ runtimeRoot, stateRoot: path.resolve(defaultStateRoot()), loadConfig });
     if (results.some((item) => item.level === "fail")) process.exitCode = 1;
     lines = [formatDoctor(results)];
   } else if (command === "ui") {

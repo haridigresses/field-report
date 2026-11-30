@@ -6,21 +6,26 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
-import { cursorModelIds, defaultProbe, doctor, formatDoctor } from "../src/doctor.mjs";
+import { defaultProbe, doctor, formatDoctor, launchBinary } from "../src/doctor.mjs";
 import { skillHostDirs, SKILL_NAMES } from "../src/install.mjs";
-import { parseSeatConfig } from "../src/seats.mjs";
+import { parseConfig } from "../src/seats.mjs";
 
 const exec = promisify(execFile);
 const runtimeRoot = path.resolve(".");
 
-const config = parseSeatConfig({
-  schemaVersion: 1,
-  seats: {
-    "correctness": { models: [{ id: "gpt-x", launch: "codex" }] },
-    "design": { models: [{ id: "grok-x", launch: "cursor", cliModel: "cursor-grok-x-high" }, { id: "neon-x", launch: "cursor", cliModel: "neon-x-high" }] },
-    "intent": { models: [{ id: "claude-x", launch: "claude" }] }
-  }
+const config = parseConfig({
+  schemaVersion: 2,
+  models: { "gpt-x": { launch: "cd {repo} && codex exec -m {model} < {prompt}" }, "claude-x": { launch: "cd {repo} && command claude --print < {prompt}" }, "spare-x": { launch: "devin -p" } },
+  seats: { correctness: ["gpt-x"], design: ["gpt-x"], intent: ["claude-x"] }
 });
+
+// Fake reviewer CLIs on a PATH directory.
+async function binaries(home, names) {
+  const dir = path.join(home, "fake-bin");
+  await mkdir(dir, { recursive: true });
+  for (const name of names) { await writeFile(path.join(dir, name), "#!/bin/sh\n"); await chmod(path.join(dir, name), 0o755); }
+  return dir;
+}
 
 async function installedHome() {
   const home = await mkdtemp(path.join(os.tmpdir(), "fr-doctor-"));
@@ -47,42 +52,38 @@ function probeWith(commands) {
   } };
 }
 
-const allCommands = {
-  "codex --version": { code: 0, stdout: "codex 1.0\n" },
-  "claude --version": { code: 0, stdout: "claude 2.0\n" },
-  "cursor-agent --version": { code: 0, stdout: "2026.11.22\n" },
-  "cursor-agent --list-models": { code: 0, stdout: "Available models\n\ncursor-grok-x-high - Grok X High\nneon-x-high - Neon X\n" },
-  "gh auth status": { code: 0, stdout: "" },
-  "zsh --version": { code: 0, stdout: "zsh 5.9\n" }
-};
+const allCommands = { "gh auth status": { code: 0, stdout: "" } };
 
 const byLabel = (results, label) => results.find((item) => item.label === label);
 
-test("cursorModelIds reads the id before the display name", () => {
-  assert.deepEqual([...cursorModelIds("Available models\n\nauto - Auto (default)\ngpt-5.3-codex-low - Codex 5.3 Low\n")], ["auto", "gpt-5.3-codex-low"]);
+test("launchBinary reads the program a template runs", () => {
+  assert.equal(launchBinary("cd {repo} && codex exec -m x"), "codex");
+  assert.equal(launchBinary("cd {repo} && command claude --print"), "claude");
+  assert.equal(launchBinary("fr-cursor-review --model x < {prompt}"), "fr-cursor-review");
 });
 
 test("doctor passes on a fully installed machine", async () => {
   const { home, stateRoot } = await installedHome();
-  const results = await doctor({ runtimeRoot, stateRoot, home, env: { PATH: path.join(home, ".local", "bin") }, nodeVersion: "24.1.0", loadConfig: () => config, probe: probeWith(allCommands) });
+  const bin = await binaries(home, ["codex", "claude", "devin"]);
+  const results = await doctor({ runtimeRoot, stateRoot, home, env: { PATH: [path.join(home, ".local", "bin"), bin].join(path.delimiter) }, nodeVersion: "24.1.0", loadConfig: () => config, probe: probeWith(allCommands) });
   assert.deepEqual(results.filter((item) => item.level !== "ok"), []);
   assert.match(formatDoctor(results), /Ready\.$/);
 });
 
-test("doctor fails a missing default launcher and a missing default cursor model, warns on fallbacks", async () => {
+test("doctor fails a seated model whose launch binary is missing and warns on an unseated one", async () => {
   const { home, stateRoot } = await installedHome();
-  const commands = { ...allCommands, "claude --version": { code: "ENOENT", stdout: "" }, "cursor-agent --list-models": { code: 0, stdout: "neon-x-medium - Neon X\n" } };
-  const results = await doctor({ runtimeRoot, stateRoot, home, env: { PATH: path.join(home, ".local", "bin") }, nodeVersion: "24.1.0", loadConfig: () => config, probe: probeWith(commands) });
-  assert.equal(byLabel(results, "claude CLI").level, "fail");
-  assert.equal(byLabel(results, "design default grok-x").level, "fail");
-  assert.equal(byLabel(results, "design fallback neon-x").level, "warn");
+  const bin = await binaries(home, ["codex"]);
+  const results = await doctor({ runtimeRoot, stateRoot, home, env: { PATH: [path.join(home, ".local", "bin"), bin].join(path.delimiter) }, nodeVersion: "24.1.0", loadConfig: () => config, probe: probeWith(allCommands) });
+  assert.equal(byLabel(results, "launch gpt-x").level, "ok");
+  assert.equal(byLabel(results, "launch claude-x").level, "fail");
+  assert.equal(byLabel(results, "launch spare-x").level, "warn");
   assert.match(formatDoctor(results), /problem\(s\) to fix/);
 });
 
 test("doctor reports an uninstalled machine and a broken config", async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "fr-doctor-bare-"));
-  const results = await doctor({ runtimeRoot, stateRoot: path.join(home, "state"), home, env: { PATH: "/usr/bin" }, nodeVersion: "18.19.0", loadConfig: () => { throw new Error("Config: schemaVersion must be 1"); }, probe: probeWith({}) });
-  for (const label of ["node", "fr launcher", "state", "seat config"]) assert.equal(byLabel(results, label).level, "fail", label);
+  const results = await doctor({ runtimeRoot, stateRoot: path.join(home, "state"), home, env: { PATH: "/usr/bin" }, nodeVersion: "18.19.0", loadConfig: () => { throw new Error("Config: schemaVersion must be 2"); }, probe: probeWith({}) });
+  for (const label of ["node", "fr launcher", "state", "config"]) assert.equal(byLabel(results, label).level, "fail", label);
   assert.equal(byLabel(results, "PATH").level, "warn");
   assert.equal(byLabel(results, "gh").level, "warn");
   assert.ok(results.some((item) => item.label.startsWith("skills ") && item.level === "fail"));

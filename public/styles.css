@@ -18,7 +18,7 @@ header .links { display:flex; gap:12px; align-items:center; }
 button.primary { background:var(--ink); color:var(--paper); }
 button:disabled { opacity:.35; cursor:default; }
 table { width:100%; border-collapse:collapse; margin:8px 0 10px; } th { text-align:left; color:var(--muted); font-size:11px; font-weight:400; text-transform:uppercase; padding:4px 6px; } td { padding:4px 6px; border-top:1px solid var(--line); } td.actions { white-space:nowrap; text-align:right; }
-input, select { font:inherit; color:inherit; background:#fbf9f4; border:1px solid var(--line); padding:6px 8px; width:100%; } input.wide { max-width:560px; }
+input, select, textarea { font:inherit; color:inherit; background:#fbf9f4; border:1px solid var(--line); padding:6px 8px; width:100%; } input.wide { max-width:560px; }
 #status { min-height:1.4em; }
 input:disabled { opacity:.5; }
 .intro { max-width:760px; margin:18px 0 6px; } .intro p { margin:0 0 10px; }
@@ -30,3 +30,4 @@ input:disabled { opacity:.5; }
 .plans-fields { grid-template-columns:1fr 2fr; max-width:60%; }
 @media(max-width:800px){ .plans-fields{grid-template-columns:1fr; max-width:none} }
 [hidden] { display:none !important; }
+textarea { width:100%; font-family:ui-monospace,monospace; font-size:12px; }

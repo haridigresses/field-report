@@ -9,8 +9,6 @@ import { REVIEW_ROLES } from "./seats.mjs";
 // state, the seat config, the CLIs each configured model needs, gh, and each
 // project's hook. It only reads; it never installs or edits anything.
 
-const BINARIES = { codex: "codex", claude: "claude", cursor: "cursor-agent" };
-
 export function defaultProbe() {
   return {
     run: (command, args, options = {}) => new Promise((resolve) => {
@@ -24,9 +22,14 @@ export function defaultProbe() {
   };
 }
 
-// Cursor prints "id - Display Name" lines.
-export function cursorModelIds(text) {
-  return new Set(String(text).split("\n").map((line) => line.split(" - ")[0].trim()).filter((id) => /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(id)));
+// The program a launch template runs: the first word of its first command
+// that is not cd, test or command.
+export function launchBinary(template) {
+  for (const segment of template.split(/&&|\|\||;|\|/)) {
+    const words = segment.trim().split(/\s+/).filter((word) => word !== "command");
+    if (words[0] && !["cd", "test", "["].includes(words[0])) return words[0];
+  }
+  return null;
 }
 
 export async function doctor({ runtimeRoot, stateRoot, home = os.homedir(), env = process.env, nodeVersion = process.versions.node, loadConfig, projects = null, probe = defaultProbe() }) {
@@ -74,49 +77,16 @@ export async function doctor({ runtimeRoot, stateRoot, home = os.homedir(), env 
   }
 
   let config = null;
-  try { config = loadConfig(); add("ok", "seat config", "parsed"); }
-  catch (error) { add("fail", "seat config", error.message); }
-
+  try { config = loadConfig(); add("ok", "config", "parsed"); }
+  catch (error) { add("fail", "config", error.message); }
   if (config) {
-    // A seat's default model must work; later models are fallbacks.
-    const models = [];
-    for (const role of REVIEW_ROLES) config.seats[role].models.forEach((model, index) => models.push({ ...model, role, isDefault: index === 0 }));
-    const launches = [...new Set(models.map((model) => model.launch))];
-    const available = {};
-    for (const launch of launches) {
-      const binary = BINARIES[launch];
-      const result = await probe.run(binary, ["--version"]);
-      available[launch] = result.code === 0;
-      const needed = models.some((model) => model.launch === launch && model.isDefault);
-      if (available[launch]) add("ok", `${binary} CLI`, result.stdout.trim().split("\n")[0] || "found");
-      else add(needed ? "fail" : "warn", `${binary} CLI`, `not found or not runnable; needed for ${models.filter((model) => model.launch === launch).map((model) => `${model.role}: ${model.id}`).join(", ")}`);
-    }
-    if (launches.includes("cursor")) {
-      const wrapper = path.join(binDir, "fr-cursor-review");
-      if (await probe.exists(wrapper)) add("ok", "fr-cursor-review", wrapper);
-      else add("fail", "fr-cursor-review", `missing ${wrapper}; Cursor seats launch through it. Run node scripts/install.mjs`);
-    }
-    // Codex and Claude launch commands run through zsh -ic.
-    if (launches.some((launch) => launch === "codex" || launch === "claude")) {
-      if ((await probe.run("zsh", ["--version"])).code === 0) add("ok", "zsh", "found (codex and claude launches use zsh -ic)");
-      else add("fail", "zsh", "not found; codex and claude launch commands run through zsh -ic");
-    }
-    let cursorIds = null;
-    if (available.cursor) {
-      const list = await probe.run(BINARIES.cursor, ["--list-models"]);
-      cursorIds = list.code === 0 ? cursorModelIds(list.stdout) : null;
-      if (!cursorIds) add("warn", "cursor models", "cursor-agent --list-models failed; sign in with cursor-agent login");
-    }
-    for (const model of models) {
-      const label = `${model.role} ${model.isDefault ? "default" : "fallback"} ${model.id}`;
-      if (!available[model.launch]) continue;
-      if (model.launch === "cursor") {
-        if (!cursorIds) continue;
-        if (cursorIds.has(model.cliModel)) add("ok", label, `cursor model ${model.cliModel} is available`);
-        else add(model.isDefault ? "fail" : "warn", label, `cursor model ${model.cliModel} is not in cursor-agent --list-models; edit the config to a model you have`);
-      } else {
-        add("ok", label, `${BINARIES[model.launch]} found; ${model.launch} cannot list models, so availability is checked at first launch`);
-      }
+    const seated = new Set(REVIEW_ROLES.flatMap((role) => config.seats[role]));
+    const searchPath = [...String(env.PATH || "").split(path.delimiter).filter(Boolean), binDir];
+    for (const model of Object.values(config.models)) {
+      const binary = launchBinary(model.launch);
+      const found = binary && (await Promise.all(searchPath.map((dir) => probe.executable(path.join(dir, binary))))).some(Boolean);
+      if (found) add("ok", `launch ${model.id}`, `${binary} found`);
+      else add(seated.has(model.id) ? "fail" : "warn", `launch ${model.id}`, `${binary || "no command"} is not on PATH${seated.has(model.id) ? "" : " (this model fills no seat)"}`);
     }
   }
 
