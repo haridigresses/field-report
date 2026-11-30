@@ -24,9 +24,9 @@ The intent brief carries the commit messages and the user's decisions. Add `--no
 How the gate reads the seats:
 
 - A seat reviews each exact HEAD once. A second look at the same code is not a way to turn a NO_GO into a GO.
-- A seat's GO on HEAD or an earlier commit of this branch carries forward. The READY line names the seats that have not seen HEAD.
+- A seat's GO on HEAD or an earlier commit of this branch carries forward. The READY line names the seats that have not seen HEAD. Before a pull request is open, rerun those seats so every seat has reviewed HEAD before you open it. Once the pull request is open, carried GOs are fine.
 - A NO_GO blocks until that seat reviews a newer HEAD (`fr mrr --seat <seat>` after the fix; its brief lists its own open findings to verify) or until the user accepts the finding.
-- Reviewer questions are printed with the gate and never block it.
+- Reviewer questions are printed with the gate and don't block it. A question that genuinely needs the user still matters: until they answer it, don't treat the branch as ready or open a pull request.
 
 After the first full panel, keep using CRR through feature work and bot fixes. HEAD moving is not a reason to rerun MRR. Run the panel again when the user asks for a final MRR. If the change since the last panel looks too small to matter, say so and let the user decide; diff size is a rough proxy for risk, not the test.
 
@@ -48,7 +48,7 @@ Present the three writeups under their own heading, each with its stay-or-rebuil
 
 ## Launching a reviewer
 
-Each brief prints a prompt file, an output path, and, for a configured model, a launch command. The prompt carries the diff itself, so reviewers don't need git; only a diff over about 800 KB is left out, in which case `fr` says so and the prompt gives the `git diff` command instead. Run that command as printed. Or hand the prompt file to a fresh subagent of your own host with no MCP servers and none of this conversation. For CRR any model will do. For MRR a subagent fills the seat only if it runs a model listed for that seat (`fr seats`); otherwise use the launch command. Record the reviewer's raw output with `fr crr --record <file>` or `fr mrr --record <file>`, adding `--model <id>` when the model that ran isn't the one the brief named; Field Report records the model that ran and refuses an MRR model the seat doesn't list. Pass `--brief <id>` when several briefs are open; Field Report otherwise finds the open brief for this branch and HEAD.
+Each brief prints a prompt file, an output path, and, for a configured model, a launch command. The prompt carries the diff itself, so reviewers don't need git; only a diff over about 300 KB is left out, in which case `fr` says so and the prompt gives the `git diff` command instead. Run that command as printed. Or hand the prompt file to a fresh subagent of your own host with no MCP servers and none of this conversation. For CRR any model will do. For MRR a subagent fills the seat only if it runs a model listed for that seat (`fr seats`); otherwise use the launch command. Record the reviewer's raw output with `fr crr --record <file>` or `fr mrr --record <file>`, adding `--model <id>` when the model that ran isn't the one the brief named; Field Report records the model that ran and refuses an MRR model the seat doesn't list. Pass `--brief <id>` when several briefs are open; Field Report otherwise finds the open brief for this branch and HEAD.
 
 If a seat's default model can't start, brief the next model that `fr seats` lists for that seat with `fr mrr --seat <seat> --model <id>`. Only listed models fill a seat; adding one is the user's config edit (`fr ui`, or the config file). Once a reviewer has returned a result, record that result rather than trying another model. If a run hangs or returns something the recorder can't read, retry or resume that same reviewer.
 
@@ -66,11 +66,11 @@ Ask whether each piece of the change should exist before polishing it. A finding
 
 Product behavior, domain facts, scope, data that people depend on, and one-way decisions belong to the user. Code, schema and earlier agent-written docs show what was built, not what the user wants. When a fix would change behavior, describe the concrete case first: what happens today, what would happen after, and which instruction from the user says so. If nothing does, ask, with a recommended answer, and carry on with independent work meanwhile.
 
-Record each answer with `fr decide "<the decision>"`. Every later brief on this branch carries it as settled, so reviewers stop re-raising it. Decisions stay with the branch name, so start new work on a new branch name. When a reviewer returns a question, take it to the user rather than answering it yourself.
+Record each answer with `fr decide "<the decision>"`. Later briefs on this branch include it as a decision you recorded; reviewers still check it against the change, and it never takes any part of the diff out of review. Decisions stay with the branch name, so start new work on a new branch name. When a reviewer returns a question, take it to the user rather than answering it yourself.
 
 ## Pull requests, bots and CI
 
-Opening and merging pull requests are the user's call. Open one when they ask, usually after `fr gate open` is READY, and merge only if they ask you to.
+Opening and merging pull requests are the user's call, and merging happens only when they ask. Don't open a pull request until `fr gate open` is READY. If the user asks for one before that, run MRR first or tell them it hasn't run; skip it only if they say so.
 
 Once a pull request is open, give its review bots time to post; some review every push, others only on open or on request. `fr gate bots` lists failing or missing CI checks and unresolved review threads. For each bot comment, fix it or reply with why not, then resolve the thread. A thread with a comment from a person is theirs to resolve: fix or reply, and leave it open for them. An empty check list means CI hasn't been seen, not that it passed. Before calling a failure a flake, read the failing job's log. If it is still borderline, one seated model's opinion is a reasonable tiebreaker.
 

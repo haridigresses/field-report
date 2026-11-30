@@ -21,7 +21,7 @@ MRR's three seats each ask a different question:
 - **design:** whether each piece needs to exist, and whether it's the simplest way to do the job.
 - **intent:** whether the change does what was asked, and only that.
 
-A reviewer returns GO or NO_GO, with findings, open questions and scores. A NO_GO finding blocks until it's fixed and that seat reviews the fixed commit, or until you accept it.
+A reviewer returns GO or NO_GO, with findings, open questions and scores. In MRR, a NO_GO finding blocks until it's fixed and that seat reviews the fixed commit, or until you accept it. A CRR NO_GO blocks nothing: it's feedback for the commit, and only MRR decides READY.
 
 ## How it works
 
@@ -52,22 +52,31 @@ You need:
 ```sh
 git clone https://github.com/haridigresses/field-report ~/field-report
 cd ~/field-report && node scripts/install.mjs
-~/.local/bin/fr init
 ~/.local/bin/fr doctor
 ```
 
-Install does four things:
+Install does five things:
 
 - writes `fr` and `fr-cursor-review` to `~/.local/bin`;
 - links the skills (`field-report`, `brr`, `fr-grill-me`, `fr-ask-questions`) into each agent host it finds;
 - adds one SessionStart hook entry per host;
-- copies an example config to `~/.config/field-report/config.json` if you don't have one.
+- copies an example config to `~/.config/field-report/config.json` if you don't have one;
+- creates the state folder.
 
 It also prints the PATH line to add if `~/.local/bin` isn't on your PATH, and it refuses to overwrite anything that isn't Field Report's. Keep the clone where it is: the binaries and links point into it, and `git pull` updates Field Report.
 
 Codex runs a new or changed hook only after you trust it, so open `codex` and approve the hook under `/hooks`.
 
 **To uninstall,** run `node scripts/uninstall.mjs`. It removes exactly what install added: the hook entries, the skill links into this clone and the two binaries. Add `--purge` to also delete your review history and config.
+
+## Upgrading from an earlier version
+
+Earlier versions kept different state and installed a git hook in each repository. To move to this one:
+
+1. **Delete the old pre-commit hook** from each repository that used Field Report. It contains `field-report-commit-gate` and runs `fr gate` commands that no longer exist, so it blocks every commit. Remove `.git/hooks/pre-commit` (or the hook file under your `core.hooksPath`). `fr doctor`, run inside a repository, warns if the hook is still there.
+2. **Move the old state folder and config aside:** `~/.local/state/field-report` and `~/.config/field-report/config.json`. There is no migration.
+3. **Run the install** again, as above.
+4. **Register your projects again** with `fr project add`.
 
 ## Usage
 
@@ -76,6 +85,8 @@ Register each repository once. Its worktrees are included.
 ```sh
 fr project add myapp --repo ~/code/myapp --base main --github owner/myapp
 ```
+
+Each project also says where agents should file follow-up todos and keep plans for multi-PR work: GitHub Issues and `docs/plans/` by default, or Linear, Notion or Ref (`--todos`, `--plans`, or the settings page). Field Report stores only these pointers; the todos and plans live in those tools.
 
 A typical branch:
 
@@ -98,7 +109,7 @@ Three more commands:
 
 - `fr status` shows the branch's reviews, findings and decisions.
 - `fr ui` opens a local settings page at `http://127.0.0.1:4177/settings` for reviewer models and projects.
-- `fr doctor` checks the install, the config, and that each configured reviewer CLI exists.
+- `fr doctor` checks the install, the config, and that each seat has a reviewer CLI you can run. Trim the config to the CLIs you have.
 
 ## Choosing reviewers
 
@@ -122,7 +133,7 @@ Field Report fills in these placeholders:
 
 - `{prompt}`, `{output}` and `{repo}`, shell-quoted;
 - `{model}`;
-- `{diff}`, the read-only `git diff` command. A reviewer needs it only when a diff is too large (over about 800 KB) to put in the brief.
+- `{diff}`, the read-only `git diff` command. A reviewer needs it only when a diff is too large (over about 300 KB) to put in the brief.
 
 Adding a model or a new CLI is a config edit, not a code change. The command just has to run read-only and print text that contains the JSON verdict.
 
@@ -140,7 +151,7 @@ These limits are enforced by each CLI's own permission rules, so they are only a
 - **Use a different lab for each seat.** Three labs disagree more usefully than three models from one.
 - **Run MRR once before the PR, not on every push.** A GO carries forward. Use CRR for fixes and bot feedback, and ask for a final MRR when you're ready to merge.
 - **Fix real findings, and accept the rest deliberately.** Weigh each finding by how likely it is and how much it would hurt. An unlikely problem that fails safely is usually worth accepting with a reason, not worth new machinery.
-- **Answer product questions yourself.** When a reviewer raises one, the agent should bring it to you. Record your answer with `fr decide` so later reviewers treat it as settled.
+- **Answer product questions yourself.** When a reviewer raises one, the agent should bring it to you. Record your answer with `fr decide`. Later briefs include it, and reviewers check it against the change rather than taking it on trust.
 - **Start new work on a new branch name.** Decisions and reviews belong to the branch name.
 - **Test a new launch command on a small prompt first.** Reviewer CLIs differ in how they sandbox, prompt and print, and it's better to find out before a real review.
 - **Ask for a TRR on large or long-running branches.** It's the review most likely to tell you to cut something.
