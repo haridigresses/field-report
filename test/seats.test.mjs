@@ -29,7 +29,7 @@ test("the example config seats a three-lab panel and ships read-only launch comm
 
 test("the config rejects malformed models and seats, and names the old format", () => {
   const broken = (edit) => { const raw = clone(); edit(raw); return () => parseConfig(raw); };
-  assert.throws(broken((raw) => { raw.schemaVersion = 1; }), /old config format .*no migration/);
+  assert.throws(broken((raw) => { raw.schemaVersion = 1; }), /schemaVersion must be 2/);
   assert.throws(broken((raw) => { raw.schemaVersion = 3; }), /schemaVersion must be 2/);
   assert.throws(broken((raw) => { raw.models = {}; }), /models is empty/);
   assert.throws(broken((raw) => { raw.models["bad id"] = { launch: "x" }; }), /must be one token/);

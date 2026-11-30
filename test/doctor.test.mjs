@@ -71,12 +71,12 @@ test("doctor fails a missing hook or skill link and a seat with no runnable mode
   assert.equal(byLabel(later, "seat correctness"), undefined);
 });
 
-test("doctor reports an uninstalled machine and names the old config format", async () => {
+test("doctor reports an uninstalled machine and a config it cannot read", async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "fr-doctor-bare-"));
   const old = () => parseConfig({ schemaVersion: 1, seats: {} });
   const results = await doctor({ runtimeRoot, stateRoot: path.join(home, "state"), home, env: { PATH: "/usr/bin" }, nodeVersion: "18.19.0", loadConfig: old, probe: { ...probe, run: async () => ({ code: "ENOENT", stdout: "" }) } });
   for (const label of ["node", "git", "fr", "state", "config"]) assert.equal(byLabel(results, label).level, "fail", label);
-  assert.match(byLabel(results, "config").detail, /old config format .*no migration/);
+  assert.match(byLabel(results, "config").detail, /schemaVersion must be 2/);
   assert.equal(byLabel(results, "gh").level, "warn");
 });
 
@@ -85,18 +85,5 @@ test("fr doctor only reads: it creates no state on an uninitialized machine", as
   const stateRoot = path.join(home, "state");
   await exec(process.execPath, [path.resolve("bin/fr.mjs"), "doctor"], { env: { ...process.env, HOME: home, FIELD_REPORT_STATE_ROOT: stateRoot } }).catch((error) => assert.match(error.stdout, /FAIL state/));
   await assert.rejects(access(stateRoot));
-});
-
-test("doctor warns about an earlier Field Report's pre-commit hook in this repository", async () => {
-  const { home, env, stateRoot } = await installedHome();
-  const repo = path.join(home, "repo");
-  await exec("git", ["init", "-q", repo]);
-  const hook = path.join(repo, ".git", "hooks", "pre-commit");
-  await writeFile(hook, "#!/bin/sh\n# field-report-commit-gate:v4\nexec fr gate checkout\n");
-  const results = await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, cwd: repo, probe });
-  assert.equal(byLabel(results, "old pre-commit hook").level, "warn");
-  assert.match(byLabel(results, "old pre-commit hook").detail, /blocks commits\. Delete it: rm ".*\.git\/hooks\/pre-commit"/);
-  await writeFile(hook, "#!/bin/sh\nnpm test\n");
-  assert.equal(byLabel(await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, cwd: repo, probe }), "old pre-commit hook"), undefined);
 });
 

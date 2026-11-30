@@ -51,8 +51,6 @@ function onlyKeys(value, allowed, label) {
 
 export function parseConfig(raw) {
   object(raw, "the config");
-  // A version jump is a hard cut: say so instead of migrating.
-  if (raw.schemaVersion === 1) fail(`this is the old config format (schemaVersion 1, with launch kinds), and there is no migration. Move it aside and start from ${EXAMPLE_CONFIG}`);
   if (raw.schemaVersion !== 2) fail("schemaVersion must be 2");
   onlyKeys(raw, ["schemaVersion", "models", "seats"], "the config");
   const models = {};

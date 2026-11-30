@@ -29,7 +29,7 @@ export function launchBinary(template) {
   return null;
 }
 
-export async function doctor({ runtimeRoot, stateRoot, home, env = process.env, nodeVersion = process.versions.node, loadConfig, configFileHint = "the config file", cwd = process.cwd(), probe = defaultProbe() }) {
+export async function doctor({ runtimeRoot, stateRoot, home, env = process.env, nodeVersion = process.versions.node, loadConfig, configFileHint = "the config file", probe = defaultProbe() }) {
   const results = [];
   const add = (level, label, detail) => results.push({ level, label, detail });
   const pathDirs = String(env.PATH || "").split(path.delimiter).filter(Boolean);
@@ -91,11 +91,6 @@ export async function doctor({ runtimeRoot, stateRoot, home, env = process.env, 
     }
   }
 
-  // main's Field Report installed a pre-commit hook that now blocks commits.
-  const hook = (await probe.run("git", ["rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-commit"], { cwd })).stdout.trim();
-  if (hook && /field-report-(?:commit-gate|managed-pre-commit)/.test(await probe.read(hook) || "")) {
-    add("warn", "old pre-commit hook", `${hook} is from an earlier Field Report and runs fr gate commands that no longer exist, so it blocks commits. Delete it: rm ${JSON.stringify(hook)}`);
-  }
   return results;
 }
 
