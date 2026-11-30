@@ -185,13 +185,13 @@ test("review state is keyed to the branch, and a reused branch name starts fresh
 
   // Merge feature into main, then reuse the branch name for new work.
   await git(["checkout", "-q", "main"], ctx.repo);
-  await git(["merge", "-q", "--ff-only", "feature"], ctx.repo);
+  await git(["merge", "-q", "--no-ff", "-m", "Merge feature", "feature"], ctx.repo);
   await git(["push", "-q", "origin", "main"], ctx.repo);
   await git(["fetch", "-q", "origin"], ctx.repo);
   await git(["branch", "-q", "-D", "feature"], ctx.repo);
   await git(["checkout", "-q", "-b", "feature"], ctx.repo);
-  await commit(ctx.repo, "again.txt", "again\n", "New work on a reused name");
   await fr(["decide", "New work's decision"], ctx.repo, ctx.state);
+  await commit(ctx.repo, "again.txt", "again\n", "New work on a reused name");
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /missing correctness review/);
   const status = await fr(["status"], ctx.repo, ctx.state);
   assert.match(status, /Decisions:\n- New work's decision$/m);

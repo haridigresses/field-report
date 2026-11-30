@@ -138,15 +138,17 @@ function reviewPrompt(project, brief, { inventory, decisions, intent, diff }) {
   return `${sections.join("\n\n")}\n`;
 }
 
-// A decision is dropped only when the HEAD it was recorded at is the merge
-// base with origin/<base> or one of its ancestors: that work was merged, so a
-// reused branch name starts clean. Decisions on rewritten (amended,
-// rebased) commits stay.
+// A decision is dropped only when the HEAD it was recorded at is a strict
+// ancestor of the merge base with origin/<base>: that work was merged, so a
+// reused branch name starts clean. Decisions made at the merge base itself
+// (a new branch before its first commit) and on rewritten (amended, rebased)
+// commits stay. A squash or fast-forward merge can still carry decisions
+// into a reused branch name.
 async function decisionsFor(project, entries, head, repoRoot) {
   const decisions = entries.filter((entry) => entry.type === "decision");
   let base;
   try { base = await mergeBase(project, head, repoRoot); } catch { return decisions; }
-  const merged = await Promise.all(decisions.map((entry) => isAncestor(repoRoot, entry.head, base)));
+  const merged = await Promise.all(decisions.map((entry) => entry.head !== base && isAncestor(repoRoot, entry.head, base)));
   return decisions.filter((_, index) => !merged[index]);
 }
 
