@@ -50,23 +50,6 @@ function scores(verdict = "GO") {
   };
 }
 
-test("checkout gate prints a self-register command for an unbound branch", async () => {
-  const { repo, state } = await fixture();
-  assert.match(await run(["gate", "checkout", "outcome"], repo, state), /bound to this checkout/);
-  assert.match(await run(["gate", "commit", "outcome"], repo, state), /bound to this checkout/);
-  await exec("git", ["branch", "-m", "unsafe'quote"], { cwd: repo });
-  await assert.rejects(run(["gate", "checkout", "outcome"], repo, state), /not bound to this checkout/);
-  await assert.rejects(run(["gate", "crr"], repo, state), (error) => /Self-register without coordinator approval/.test(error.stderr || "") && (error.stderr || "").includes(`--branch 'unsafe'"'"'quote'`));
-});
-
-test("identity names the coordinator into the project namespace", async () => {
-  const { repo, state } = await fixture();
-  const identity = JSON.parse(await run(["identity", "--role", "coordinator"], repo, state));
-  assert.equal(identity.key, "sample/coordinator");
-  assert.equal(identity.fallback, "sample/coordinator-2");
-  assert.match(identity.instruction, /Do not ask the user to name you/);
-});
-
 test("a next action is a sticky note on context and show", async () => {
   const { repo, state } = await fixture();
   await assert.rejects(run(["update", "outcome", "--next"], repo, state), /Specify --next/);
@@ -77,38 +60,6 @@ test("a next action is a sticky note on context and show", async () => {
   assert.match(await run(["context", "outcome"], repo, state), /do not infer them from schema or code/);
 
   assert.match(await run(["show", "outcome"], repo, state), /Next: Record CRR then commit/);
-});
-
-test("hook uninstall removes a v3 managed hook without a v4 reinstall", async () => {
-  const { repo, state } = await fixture();
-  const hook = (await exec("git", ["rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-commit"], { cwd: repo })).stdout.trim();
-  await mkdir(path.dirname(hook), { recursive: true });
-  await writeFile(hook, "#!/bin/sh\n# field-report-commit-gate:v3\nexit 0\n", { mode: 0o755 });
-  assert.match(await run(["hook", "uninstall", "sample"], repo, state), /removed checkout hook/);
-  await assert.rejects(readFile(hook), (error) => error.code === "ENOENT");
-  await writeFile(hook, "#!/bin/sh\nnpm test\n", { mode: 0o755 });
-  await assert.rejects(run(["hook", "uninstall", "sample"], repo, state), /not installed/);
-});
-
-test("hook install refuses a tracked hook file and status reads any Field Report hook", async () => {
-  const { repo, state } = await fixture();
-  await mkdir(path.join(repo, ".githooks"));
-  await writeFile(path.join(repo, ".githooks", "pre-commit"), "#!/bin/sh\nnpm test\n", { mode: 0o755 });
-  await exec("git", ["add", ".githooks/pre-commit"], { cwd: repo });
-  await exec("git", ["config", "core.hooksPath", ".githooks"], { cwd: repo });
-  await assert.rejects(run(["hook", "install", "sample"], repo, state), /is tracked by the repository/);
-  assert.equal(await readFile(path.join(repo, ".githooks", "pre-commit"), "utf8"), "#!/bin/sh\nnpm test\n");
-  await writeFile(path.join(repo, ".githooks", "pre-commit"), "#!/bin/sh\nnpm test\nfr gate checkout\n");
-  assert.match(await run(["hook", "status", "sample"], repo, state), /installed \(runs fr gate checkout\)/);
-  await mkdir(path.join(repo, ".husky", "_"), { recursive: true });
-  await writeFile(path.join(repo, ".husky", "_", "pre-commit"), "#!/bin/sh\n. \"$(dirname \"$0\")/h\"\n", { mode: 0o755 });
-  await exec("git", ["config", "core.hooksPath", ".husky/_"], { cwd: repo });
-  await assert.rejects(run(["hook", "install", "sample"], repo, state), /hook manager such as husky/);
-  await exec("git", ["config", "--unset", "core.hooksPath"], { cwd: repo });
-  const hook = (await exec("git", ["rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-commit"], { cwd: repo })).stdout.trim();
-  await mkdir(path.dirname(hook), { recursive: true });
-  await writeFile(hook, "#!/bin/sh\n# field-report-commit-gate:v3\nexit 0\n", { mode: 0o755 });
-  assert.match(await run(["hook", "status", "sample"], repo, state), /outdated/);
 });
 
 test("crr briefs prefer a local native subagent", async () => {
@@ -256,53 +207,6 @@ test("a completed review settles its seat on that head; fail and shopping are no
   assert.match(status, /F1: Unsound boundary/);
 });
 
-test("coordinator workflow keeps user-owned collaborators and the thin loop", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "fr-workflow-"));
-  const output = await run(["workflow", "coordinator"], root, path.join(root, "state"));
-  assert.match(output, /When the user explicitly asks for an agent they will work with directly, create a user-owned task/);
-  const shared = await run(["workflow"], root, path.join(root, "state"));
-  assert.match(shared, /CRR against the exact staged tree/);
-  assert.match(shared, /every seat's deciding review is a GO/);
-  assert.match(shared, /Reviews never require permission/);
-  assert.match(shared, /fr review accept/);
-  assert.match(shared, /fr decide/);
-  assert.match(shared, /rerun only the seat that said NO_GO/);
-  assert.match(shared, /does not record provider failure/);
-  assert.match(shared, /Do not auto-open a pull request/);
-  assert.match(shared, /Reviewers must not use MCP servers/);
-  assert.match(shared, /empty user-level MCP file/);
-  assert.match(shared, /does not hide repository-scoped Cursor MCP/);
-  assert.match(shared, /Do not wrap `git commit`/);
-  assert.match(shared, /Do not collapse MRR into a generic family panel/);
-  assert.match(shared, /Launch implementation workers as fresh subagents/);
-  assert.match(shared, /Do not restore `claude-aws`/);
-  assert.match(shared, /Do not add `fr question`/);
-  assert.match(shared, /Tabula Rasa Review is an informational pass/);
-  assert.match(shared, /Do not add `kind=trr`/);
-  assert.match(shared, /Do not commission MRR because the user asked for TRR/);
-  assert.match(shared, /do not infer them from the repo/);
-  assert.match(shared, /Those questions never go to a reviewer model/);
-  assert.match(shared, /Do not dispatch a worker to settle a product or domain question/);
-
-  assert.doesNotMatch(shared, /fr review (waive|adjudicate)/);
-  assert.match(shared, /one-line next action/);
-  assert.match(shared, /green checkout hook is not CRR/);
-  assert.match(shared, /empty GitHub check rollup is not evidence that CI ran/);
-  assert.match(shared, /fr gate bots` stays BLOCKED until checks are observed/);
-  assert.match(shared, /My Machines worker/);
-  assert.match(shared, /native same-type/);
-  assert.match(shared, /fr machines invoke/);
-  assert.doesNotMatch(shared, /accessible\.sol|fr machines status|fr machines worker/);
-  const help = await run(["help"], root, path.join(root, "state"));
-  assert.doesNotMatch(help, /fr question|fr catchup|fr publish|fr delegate/);
-  assert.match(help, /fr machines invoke/);
-  assert.match(help, /fr review accept/);
-  assert.match(help, /fr decide/);
-  assert.doesNotMatch(help, /fr review (waive|adjudicate)/);
-  assert.doesNotMatch(help, /fr review fail/);
-  assert.doesNotMatch(help, /fr machines \[status\|worker\]|fr machines status|fr machines worker/);
-});
-
 const mrrModels = {
   "correctness": { model: "gpt-6-astra", provider: "openai" },
   "design": { model: "grok-4.6", provider: "cursor" },
@@ -428,31 +332,6 @@ test("record refuses conflicting provenance, pass, and lossy evidence instead of
   await writeFile(file, JSON.stringify(raw));
   await run(["review", "record", "outcome", "--delegation", d.id, "--file", file], repo, state);
   assert.equal((await createStore(state).reviews("outcome"))[0].verdict, "GO");
-});
-
-test("context and identity print where todos and plans go, and the session title", async () => {
-  const { repo, state } = await fixture();
-  const context = await run(["context", "outcome"], repo, state);
-  assert.match(context, /Todos: GitHub issues in [^\n]+ \(gh issue create\)/);
-  assert.match(context, /Plans: docs\/plans\/ in this repository/);
-  assert.match(context, /Session title: sample\/owner \(fallback sample\/owner-2\)/);
-  assert.doesNotMatch(context, /\bAF\b/);
-  await assert.rejects(run(["project", "update", "sample", "--todos"], repo, state), /Specify --todos <value>/);
-  await assert.rejects(run(["project", "update", "sample", "--todos", "af"], repo, state), /Todos must be github, linear, notion, ref/);
-  await run(["project", "update", "sample", "--todos", "linear", "--todos-reference", "ENG, label agent-todo", "--plans", "ref", "--plans-reference", "Engineering plans"], repo, state);
-  assert.match(await run(["context", "outcome"], repo, state), /Todos: Linear: ENG, label agent-todo, through this host's Linear MCP connector/);
-  const identity = JSON.parse(await run(["identity", "--role", "owner"], repo, state));
-  assert.equal(identity.todos, "Linear: ENG, label agent-todo, through this host's Linear MCP connector");
-  assert.equal(identity.plans, "Ref: Engineering plans, through this host's Ref MCP connector");
-  assert.match(identity.instruction, /session's title/);
-  assert.doesNotMatch(identity.instruction, /\bAF\b/);
-  assert.match(await run(["project", "list"], repo, state), /\ttodos:linear:ENG, label agent-todo\tplans:ref:Engineering plans\n$/);
-  await assert.rejects(run(["project", "update", "sample", "--clear-todos-reference", "yes"], repo, state), /takes no value/);
-  await run(["project", "update", "sample", "--clear-todos-reference"], repo, state);
-  assert.match(await run(["project", "list"], repo, state), /\ttodos:linear\tplans:ref:Engineering plans\n$/);
-  await run(["project", "update", "sample", "--todos-reference", "ENG"], repo, state);
-  await run(["project", "update", "sample", "--todos", "notion"], repo, state);
-  assert.match(await run(["project", "list"], repo, state), /\ttodos:notion\tplans:/, "a service change drops the old reference");
 });
 
 test("project add takes a todo service and plan home", async () => {

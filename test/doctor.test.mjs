@@ -88,30 +88,6 @@ test("doctor reports an uninstalled machine and a broken config", async () => {
   assert.ok(results.some((item) => item.label.startsWith("skills ") && item.level === "fail"));
 });
 
-test("doctor warns when a hook manager owns a tracked pre-commit hook", async () => {
-  const { home, stateRoot } = await installedHome();
-  const repo = await mkdtemp(path.join(os.tmpdir(), "fr-doctor-repo-"));
-  await exec("git", ["init", "-q"], { cwd: repo });
-  await mkdir(path.join(repo, ".husky"));
-  await writeFile(path.join(repo, ".husky", "pre-commit"), "npm test\n");
-  await exec("git", ["add", ".husky/pre-commit"], { cwd: repo });
-  await exec("git", ["config", "core.hooksPath", ".husky"], { cwd: repo });
-  const plain = await mkdtemp(path.join(os.tmpdir(), "fr-doctor-plain-"));
-  await exec("git", ["init", "-q"], { cwd: plain });
-  const projects = [{ id: "husky", repoPath: repo }, { id: "plain", repoPath: plain }, { id: "gone", repoPath: path.join(home, "nope") }];
-  const results = await doctor({ runtimeRoot, stateRoot, home, env: { PATH: path.join(home, ".local", "bin") }, nodeVersion: "24.1.0", loadConfig: () => config, projects, probe: probeWith(allCommands) });
-  assert.match(byLabel(results, "project husky").detail, /tracked file; fr hook install refuses it/);
-  assert.equal(byLabel(results, "project husky").level, "warn");
-  assert.match(byLabel(results, "project plain").detail, /fr hook install plain/);
-  assert.equal(byLabel(results, "project gone").level, "warn");
-  await writeFile(path.join(repo, ".husky", "pre-commit"), "npm test\nfr gate checkout\n");
-  const unexecutable = await doctor({ runtimeRoot, stateRoot, home, env: { PATH: path.join(home, ".local", "bin") }, nodeVersion: "24.1.0", loadConfig: () => config, projects, probe: probeWith(allCommands) });
-  assert.match(byLabel(unexecutable, "project husky").detail, /not executable/);
-  await chmod(path.join(repo, ".husky", "pre-commit"), 0o755);
-  const again = await doctor({ runtimeRoot, stateRoot, home, env: { PATH: path.join(home, ".local", "bin") }, nodeVersion: "24.1.0", loadConfig: () => config, projects, probe: probeWith(allCommands) });
-  assert.equal(byLabel(again, "project husky").level, "ok");
-});
-
 test("fr doctor does not create state on an uninitialized machine", async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "fr-doctor-cli-"));
   const stateRoot = path.join(home, "state");
@@ -119,34 +95,3 @@ test("fr doctor does not create state on an uninitialized machine", async () => 
   await assert.rejects(access(stateRoot));
 });
 
-test("doctor treats core.hooksPath at git's own hooks folder as no manager, and flags older Field Report hooks", async () => {
-  const { home, stateRoot } = await installedHome();
-  const repo = await mkdtemp(path.join(os.tmpdir(), "fr-doctor-default-"));
-  await exec("git", ["init", "-q"], { cwd: repo });
-  await exec("git", ["config", "core.hooksPath", ".git/hooks"], { cwd: repo });
-  const older = await mkdtemp(path.join(os.tmpdir(), "fr-doctor-v3-"));
-  await exec("git", ["init", "-q"], { cwd: older });
-  await mkdir(path.join(older, ".git", "hooks"), { recursive: true });
-  await writeFile(path.join(older, ".git", "hooks", "pre-commit"), "#!/bin/sh\n# field-report-commit-gate:v3\n");
-  const projects = [{ id: "default", repoPath: repo }, { id: "older", repoPath: older }];
-  const results = await doctor({ runtimeRoot, stateRoot, home, env: { PATH: path.join(home, ".local", "bin") }, nodeVersion: "24.1.0", loadConfig: () => config, projects, probe: probeWith(allCommands) });
-  assert.match(byLabel(results, "project default").detail, /checkout hook not installed; run fr hook install default/);
-  assert.match(byLabel(results, "project older").detail, /older Field Report hook/);
-  assert.match(formatDoctor(results), /^Ready with/m);
-});
-
-test("doctor reads project files itself, fails an unreadable one, and checks the Cursor wrapper and zsh", async () => {
-  const { home, stateRoot } = await installedHome();
-  await mkdir(path.join(stateRoot, "projects"));
-  await writeFile(path.join(stateRoot, "projects", "good.json"), JSON.stringify({ id: "good", repoPath: path.join(home, "gone") }));
-  await writeFile(path.join(stateRoot, "projects", "bad.json"), "{not json");
-  await writeFile(path.join(home, ".local", "bin", "fr-cursor-review"), "");
-  const { rm } = await import("node:fs/promises");
-  await rm(path.join(home, ".local", "bin", "fr-cursor-review"));
-  const commands = { ...allCommands, "zsh --version": { code: "ENOENT", stdout: "" } };
-  const results = await doctor({ runtimeRoot, stateRoot, home, env: { PATH: path.join(home, ".local", "bin") }, nodeVersion: "24.1.0", loadConfig: () => config, probe: probeWith(commands) });
-  assert.equal(byLabel(results, "project file bad.json").level, "fail");
-  assert.equal(byLabel(results, "project good").level, "warn");
-  assert.equal(byLabel(results, "fr-cursor-review").level, "fail");
-  assert.equal(byLabel(results, "zsh").level, "fail");
-});

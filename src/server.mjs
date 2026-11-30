@@ -2,14 +2,13 @@ import http from "node:http";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { collect } from "./collect.mjs";
 import { createStore, PLAN_SERVICES, TODO_SERVICES } from "./store.mjs";
 import { access } from "node:fs/promises";
 import { LAUNCHERS, normalizeId, readRawConfig, REVIEW_ROLES, saveSeatConfig, SEAT_PURPOSES } from "./seats.mjs";
 import { cursorModelIds, defaultProbe } from "./doctor.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const PAGES = { "/": ["index.html", "text/html"], "/index.html": ["index.html", "text/html"], "/settings": ["settings.html", "text/html"], "/app.js": ["app.js", "text/javascript"], "/settings.js": ["settings.js", "text/javascript"], "/styles.css": ["styles.css", "text/css"] };
+const PAGES = { "/settings": ["settings.html", "text/html"], "/settings.js": ["settings.js", "text/javascript"], "/styles.css": ["styles.css", "text/css"] };
 const MAX_BODY = 64 * 1024;
 
 function send(res, status, body, type) { res.writeHead(status, { "content-type": `${type}; charset=utf-8`, "cache-control": "no-store" }); res.end(body); }
@@ -75,10 +74,6 @@ export function createServer({ port, store = createStore(), probe = defaultProbe
     const pathname = new URL(req.url, "http://127.0.0.1").pathname;
     // A DNS-rebound name reaches this server too; only our own host may call the API.
     if (pathname.startsWith("/api/") && !hostsFor(port).includes(req.headers.host)) return json(res, 403, { error: "Unknown host" });
-    if (req.method === "POST" && pathname === "/api/refresh") {
-      try { return json(res, 200, await collect()); }
-      catch (error) { return json(res, 500, { error: error.message }); }
-    }
     if (req.method === "POST" && pathname === "/api/config") {
       if (!fromThisPage(req, port)) return json(res, 403, { error: "Config can only be saved from the Field Report settings page" });
       let raw;
@@ -112,10 +107,8 @@ export function createServer({ port, store = createStore(), probe = defaultProbe
       try { return json(res, 200, { ...(await readRawConfig()), roles: REVIEW_ROLES, purposes: SEAT_PURPOSES, launchers: LAUNCHERS }); }
       catch (error) { return json(res, 500, { error: error.message }); }
     }
-    if (pathname === "/api/state") {
-      try { return send(res, 200, await readFile(path.join(store.root, "projection.json")), "application/json"); }
-      catch { return json(res, 200, await collect()); }
-    }
+    // The settings page is the only page; a read-only view comes later.
+    if (pathname === "/") { res.writeHead(302, { location: "/settings" }); return res.end(); }
     const page = PAGES[pathname];
     if (!page) return send(res, 404, "Not found", "text/plain");
     try { return send(res, 200, await readFile(path.join(root, "public", page[0])), page[1]); }
@@ -130,8 +123,7 @@ export function startServer(port = Number(process.env.PORT || 4177)) {
     process.exitCode = 1;
   });
   server.listen(port, "127.0.0.1", () => {
-    console.log(`Field Report: http://127.0.0.1:${port} (settings: http://127.0.0.1:${port}/settings)`);
-    collect().catch(() => {});
+    console.log(`Field Report settings: http://127.0.0.1:${port}/settings`);
   });
   return server;
 }

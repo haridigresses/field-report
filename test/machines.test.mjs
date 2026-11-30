@@ -6,8 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
-import { quote } from "../src/hooks.mjs";
-import { claudeInvokeCommand, claudeInvokeInner, codexInvokeCommand, cursorReviewCommand } from "../src/machines.mjs";
+import { claudeInvokeCommand, claudeInvokeInner, codexInvokeCommand, cursorReviewCommand, quote } from "../src/machines.mjs";
 
 const exec = promisify(execFile);
 const cli = path.resolve("bin/fr.mjs");
@@ -37,40 +36,6 @@ test("codex and claude invoke commands use the login shell, the shared CLI recip
   assert.match(sol, /codex exec -m gpt-5.6-sol /);
   assert.throws(() => claudeInvokeCommand({ promptFile: prompt, cwd: repo, baseSha: sha, headSha: head, model: "gpt-6-astra" }), /launches with codex in config.json, not claude/);
   assert.throws(() => codexInvokeCommand({ promptFile: prompt, cwd: repo, kind: "review", model: "claude-opus-5-5" }), /launches with claude in config.json, not codex/);
-});
-
-test("CLI prints exact invoke lines and refuses status or worker commands", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "fr-machines-"));
-  const repo = path.join(root, "repo");
-  const state = path.join(root, "state");
-  await exec("git", ["init", "-b", "main", repo]);
-  await exec(process.execPath, [cli, "project", "add", "sample", "--label", "Sample", "--repo", repo], { env: { ...process.env, FIELD_REPORT_STATE_ROOT: state } });
-  await assert.rejects(
-    exec(process.execPath, [cli, "machines", "status"], { cwd: repo, env: { ...process.env, FIELD_REPORT_STATE_ROOT: state } }),
-    /does not probe host accessibility or start My Machines workers/
-  );
-  await assert.rejects(
-    exec(process.execPath, [cli, "machines", "worker"], { cwd: repo, env: { ...process.env, FIELD_REPORT_STATE_ROOT: state } }),
-    /does not probe host accessibility or start My Machines workers/
-  );
-  const prompt = path.join(root, "brief.txt");
-  await writeFile(prompt, "review");
-  const invoke = (await exec(process.execPath, [cli, "machines", "invoke", "claude", "--prompt-file", prompt, "--cwd", repo, "--base", sha, "--head", head], { env: { ...process.env, FIELD_REPORT_STATE_ROOT: state } })).stdout.trim();
-  assert.equal(invoke, claudeInvokeCommand({ promptFile: prompt, cwd: repo, baseSha: sha, headSha: head }));
-  const astra = (await exec(process.execPath, [cli, "machines", "invoke", "codex", "--prompt-file", prompt, "--cwd", repo, "--kind", "review"], { env: { ...process.env, FIELD_REPORT_STATE_ROOT: state } })).stdout.trim();
-  assert.equal(astra, codexInvokeCommand({ promptFile: prompt, cwd: repo, kind: "review" }));
-  const sol = (await exec(process.execPath, [cli, "machines", "invoke", "codex", "--prompt-file", prompt, "--cwd", repo, "--kind", "review", "--model", "gpt-5.6-sol"], { env: { ...process.env, FIELD_REPORT_STATE_ROOT: state } })).stdout.trim();
-  assert.equal(sol, codexInvokeCommand({ promptFile: prompt, cwd: repo, kind: "review", model: "gpt-5.6-sol" }));
-  const opus = (await exec(process.execPath, [cli, "machines", "invoke", "claude", "--prompt-file", prompt, "--cwd", repo, "--base", sha, "--head", head, "--model", "claude-fable-5"], { env: { ...process.env, FIELD_REPORT_STATE_ROOT: state } })).stdout.trim();
-  assert.match(opus, /--model claude-fable-5 /);
-  await assert.rejects(
-    exec(process.execPath, [cli, "machines", "invoke", "claude", "--prompt-file", prompt, "--cwd", repo, "--base", sha, "--head", head, "--model", "gpt-6-astra"], { env: { ...process.env, FIELD_REPORT_STATE_ROOT: state } }),
-    /launches with codex in config.json, not claude/
-  );
-  await assert.rejects(
-    exec(process.execPath, [cli, "machines", "invoke", "cursor", "--prompt-file", prompt, "--cwd", repo, "--kind", "review"], { env: { ...process.env, FIELD_REPORT_STATE_ROOT: state } }),
-    /Invoke launcher must be codex or claude/
-  );
 });
 
 test("claude inner command checks HEAD and a clean worktree before invoking claude", async () => {

@@ -1,15 +1,14 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { access, chmod, copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseEnvelope, normalizeReview } from "../src/envelope.mjs";
 import { createStore, defaultStateRoot, describePlans, describeTodos, destinationTarget, plansFor, todosFor } from "../src/store.mjs";
-import { assertSeatOpen, botsReasons, CRR_ROLE, evaluateGate, findingLedger, identityKey, latestClaimReviews, openReasons, reviewKind, REVIEW_ROLES, seatingFor, seatStatus, validateReview, workstreamBotsReasons } from "../src/policy.mjs";
+import { assertSeatOpen, botsReasons, CRR_ROLE, evaluateGate, findingLedger, latestClaimReviews, openReasons, reviewKind, REVIEW_ROLES, seatingFor, seatStatus, validateReview, workstreamBotsReasons } from "../src/policy.mjs";
 import { ancestorHeads, checkout, crrTarget, diffInventory, mrrTarget, pullRequest } from "../src/repository.mjs";
-import { hookManagerPath, hookState, hookText, isManagedHook, quote, shouldRunPreserved } from "../src/hooks.mjs";
-import { claudeInvokeCommand, codexInvokeCommand, cursorReviewCommand, HOST_LAUNCHERS } from "../src/machines.mjs";
+import { claudeInvokeCommand, codexInvokeCommand, cursorReviewCommand, quote } from "../src/machines.mjs";
 import { configSource, launchEntry, REVIEW_ROLES as SEATS, seatConfig, seatFor } from "../src/seats.mjs";
 import { doctor, formatDoctor } from "../src/doctor.mjs";
 
@@ -43,7 +42,6 @@ fr project add <id> --label <label> --repo <path> [--github owner/repo] [--base 
 fr project update <id> [--label <label>] [--repo <path>] [--github owner/repo] [--base main] [--todos github|linear|notion|ref] [--todos-reference <text>|--clear-todos-reference] [--plans repo|linear|notion|ref] [--plans-reference <text>|--clear-plans-reference]
 fr project list
 fr project remove <id> [--with-workstreams]
-fr identity --role coordinator|owner
 fr create <id> --project <id> --title <title> --outcome <text> [--branch <branch>] [--owner-task <id>]
 fr list [--project <id>]
 fr show <id> [--json]
@@ -55,16 +53,11 @@ fr review record <id> --file <review.json> [--delegation <uuid>]
 fr review accept <id> --finding <F-id> --reason <text> --actor <who>
 fr decide <id> <decision text>
 fr review status <id> --kind crr|mrr
-fr gate checkout [id]
-fr gate crr [id]
 fr gate open [id]
 fr gate bots <id>
-fr hook install|status|uninstall <project-id>
 fr seats
-fr machines invoke codex|claude --prompt-file <path> [--cwd <path>] [--kind review|work] [--base <sha>] [--head <sha>] [--model <id>]
-fr workflow [shared|coordinator|workstream|reviewer]
 
-Field Report binds a delivery unit and records review evidence. It does not launch reviewers, open pull requests, or merge. Config (fr seats) chooses the model for each MRR seat. Cursor Cloud Agents reach the host codex and claude CLIs through My Machines when a worker for that checkout is online.`;
+Field Report binds a delivery unit and records review evidence. It does not launch reviewers, open pull requests, or merge. Config (fr seats) chooses the model for each MRR seat.`;
 }
 
 // --todos/--plans pick a service; --<name>-reference says where in it.
@@ -275,7 +268,7 @@ async function main() {
 
   if (command === "project" && positional[0] === "add") {
     const record = await store.saveProject({ id: positional[1], label: flags.label, repoPath: flags.repo, githubRepo: flags.github, baseBranch: flags.base, todos: destinationFlags(flags, "todos"), plans: destinationFlags(flags, "plans") });
-    return process.stdout.write(`Saved project ${record.id}. Install its checkout hook explicitly with: fr hook install ${record.id}\n`);
+    return process.stdout.write(`Saved project ${record.id}.\n`);
   }
   if (command === "project" && positional[0] === "update") {
     const record = await store.updateProject(positional[1], { label: flags.label, repoPath: flags.repo, githubRepo: flags.github, baseBranch: flags.base, todos: destinationFlags(flags, "todos"), plans: destinationFlags(flags, "plans") });
@@ -286,20 +279,6 @@ async function main() {
     return process.stdout.write(`Removed project ${removed.project}${removed.workstreams.length ? ` and its workstreams: ${removed.workstreams.join(", ")}` : ""}.\n`);
   }
   if (command === "project" && positional[0] === "list") return process.stdout.write(`${(await store.projects()).map((project) => `${project.id}\t${project.baseBranch}\t${project.repoPath}\ttodos:${destinationTarget(todosFor(project))}\tplans:${destinationTarget(plansFor(project))}`).join("\n")}\n`);
-
-  if (command === "identity") {
-    const role = requireValue(flags.role, "Specify --role coordinator|owner");
-    const project = await projectForCheckout();
-    const identity = identityKey(project.id, role);
-    return process.stdout.write(`${JSON.stringify({
-      project: project.id,
-      role,
-      ...identity,
-      todos: describeTodos(todosFor(project), project),
-      plans: describePlans(plansFor(project)),
-      instruction: "Use key as this session's title where the host lets you set one, so the user can find it; if another open session already has that title, use fallback. It is a label only; nothing looks sessions up by it. Do not ask the user to name you. Reviewers do not take a title."
-    }, null, 2)}\n`);
-  }
 
   if (command === "create") {
     const record = await store.saveWorkstream({ id: positional[0], project: flags.project, title: flags.title, outcome: flags.outcome, summary: flags.outcome, branch: flags.branch, ownerTaskId: flags["owner-task"] }, { type: "created", text: `Created outcome: ${flags.outcome}`, actor: process.env.CODEX_THREAD_ID });
@@ -318,11 +297,10 @@ async function main() {
     const stream = await streamForCheckout(positional[0]);
     const project = await store.project(stream.project);
     const state = await checkout();
-    const identity = identityKey(project.id, stream.ownerTaskId ? "owner" : "coordinator");
     let mrr;
     try { mrr = await gateFor(stream, "mrr"); } catch (error) { mrr = { gate: { ready: false, notes: [], reasons: [error.message] } }; }
     const reviews = await store.reviews(stream.id);
-    return process.stdout.write(`Repository: ${project.label} (${project.id})\nCheckout: ${state.branch} @ ${state.head.slice(0, 12)}${state.dirty ? " · dirty" : ""}\nWorkstream: ${stream.id} — ${stream.title}\nStatus: ${stream.status}\nClaim: ${stream.claim}\nNext: ${stream.next || "not recorded"}\nTodos: ${describeTodos(todosFor(project), project)}\nPlans: ${describePlans(plansFor(project))}\nSession title: ${identity.key} (fallback ${identity.fallback})\nMRR: ${printMrr(mrr.gate)}\n${(stream.decisions || []).length ? `Decisions: ${stream.decisions.join(" | ")}\n` : ""}${scoreLines(reviews, stream, state.head).join("\n")}\nReviews never require permission. Do not auto-open a pull request. After pre-open MRR is READY, you may open one or leave that to the user. Do not commission MRR because HEAD moved; earlier seat reviews carry forward, and the user asks for final MRR. Product and domain questions go to the user; do not infer them from schema or code.\n`);
+    return process.stdout.write(`Repository: ${project.label} (${project.id})\nCheckout: ${state.branch} @ ${state.head.slice(0, 12)}${state.dirty ? " · dirty" : ""}\nWorkstream: ${stream.id} — ${stream.title}\nStatus: ${stream.status}\nClaim: ${stream.claim}\nNext: ${stream.next || "not recorded"}\nTodos: ${describeTodos(todosFor(project), project)}\nPlans: ${describePlans(plansFor(project))}\nMRR: ${printMrr(mrr.gate)}\n${(stream.decisions || []).length ? `Decisions: ${stream.decisions.join(" | ")}\n` : ""}${scoreLines(reviews, stream, state.head).join("\n")}\nReviews never require permission. Do not auto-open a pull request. After pre-open MRR is READY, you may open one or leave that to the user. Do not commission MRR because HEAD moved; earlier seat reviews carry forward, and the user asks for final MRR. Product and domain questions go to the user; do not infer them from schema or code.\n`);
   }
   if (command === "update") {
     const stream = await store.workstream(requireValue(positional[0], "Specify a workstream ID"));
@@ -427,19 +405,8 @@ async function main() {
   }
 
   if (command === "gate") {
-    const action = positional[0] == null || positional[0] === "commit" ? "checkout" : positional[0];
+    const action = positional[0];
     const streamId = positional[1];
-    if (action === "checkout") {
-      const stream = await streamForCheckout(streamId);
-      return process.stdout.write(`${stream.id} is bound to this checkout.\n`);
-    }
-    if (action === "crr") {
-      const stream = await streamForCheckout(streamId);
-      const result = await gateFor(stream, "crr");
-      const output = printGate(stream, result);
-      if (!result.gate.ready) throw new Error(output);
-      return process.stdout.write(`${output}\n`);
-    }
     if (action === "open") {
       const stream = await streamForCheckout(streamId);
       const result = await openGate(stream);
@@ -458,48 +425,6 @@ async function main() {
     throw new Error(`Unknown gate: ${action}\n\n${usage()}`);
   }
 
-  if (command === "hook") {
-    const action = positional[0];
-    const project = await store.project(requireValue(positional[1], "Specify a project ID"));
-    const hook = (await exec("git", ["rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-commit"], { cwd: project.repoPath })).stdout.trim();
-    const preserved = `${hook}.field-report-preserved`;
-    let existing = null;
-    try { existing = await readFile(hook, "utf8"); } catch (error) { if (error.code !== "ENOENT") throw error; }
-    if (action === "status") {
-      const state = hookState(existing);
-      const label = { installed: "installed", outdated: "outdated (rerun fr hook install)", gate: "installed (runs fr gate checkout)", missing: "missing" }[state];
-      return process.stdout.write(`${project.id}: ${label} at ${hook}\n`);
-    }
-    if (action === "install") {
-      // A tracked hook belongs to the repository or its hook manager; never rewrite it.
-      let tracked = false;
-      try { await exec("git", ["ls-files", "--error-unmatch", "--", hook], { cwd: project.repoPath }); tracked = true; } catch {}
-      if (tracked) throw new Error(`${hook} is tracked by the repository (a hook manager such as husky owns it). Add \`fr gate checkout\` to that hook instead of running fr hook install.`);
-      let hooksPath = "";
-      try { hooksPath = (await exec("git", ["config", "--get", "core.hooksPath"], { cwd: project.repoPath })).stdout.trim(); } catch {}
-      const commonDir = hooksPath ? (await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: project.repoPath })).stdout.trim() : "";
-      const manager = hookManagerPath({ hook, hooksPath, commonDir });
-      if (manager) throw new Error(`core.hooksPath=${manager}: a hook manager such as husky or lefthook owns ${hook} and may regenerate it. Add \`fr gate checkout\` to that manager's pre-commit hook instead of running fr hook install.`);
-      await mkdir(path.dirname(hook), { recursive: true });
-      let preservedExists = true;
-      try { await access(preserved); } catch { preservedExists = false; }
-      const preserveExisting = shouldRunPreserved(existing, preservedExists);
-      if (preserveExisting && !isManagedHook(existing)) { await access(hook); await copyFile(hook, preserved); await chmod(preserved, 0o755); }
-      const temporary = `${hook}.${process.pid}.next`;
-      let launcher = process.argv[1];
-      try { launcher = (await exec("which", ["fr"])).stdout.trim() || launcher; } catch {}
-      await writeFile(temporary, hookText(launcher, preserveExisting ? preserved : null), { mode: 0o755 });
-      await rename(temporary, hook);
-      return process.stdout.write(`${project.id}: installed or refreshed checkout hook at ${hook}.\n`);
-    }
-    if (action === "uninstall") {
-      if (!isManagedHook(existing)) throw new Error("Field Report checkout hook is not installed");
-      try { await rename(preserved, hook); } catch (error) { if (error.code === "ENOENT") await rm(hook); else throw error; }
-      return process.stdout.write(`${project.id}: removed checkout hook.\n`);
-    }
-    throw new Error("Use fr hook install|status|uninstall <project-id>");
-  }
-
   if (command === "seats") {
     const lines = [`Config: ${configSource()}`];
     for (const role of SEATS) {
@@ -511,31 +436,6 @@ async function main() {
     return process.stdout.write(`${lines.join("\n")}\n`);
   }
 
-  if (command === "machines") {
-    const action = positional[0];
-    const cwd = flags.cwd ? path.resolve(flags.cwd) : process.cwd();
-    if (action === "status" || action === "worker") {
-      throw new Error("Field Report does not probe host accessibility or start My Machines workers. Start a worker for this checkout with Cursor's agent CLI. Print a host codex or claude command with fr machines invoke.");
-    }
-    if (action === "invoke") {
-      const launcher = requireValue(positional[1], "Specify codex or claude");
-      const promptFile = path.resolve(requireValue(flags["prompt-file"], "Specify --prompt-file"));
-      if (launcher === "codex") return process.stdout.write(`${codexInvokeCommand({ promptFile, cwd, kind: flags.kind || "review", model: flags.model })}\n`);
-      if (launcher === "claude") return process.stdout.write(`${claudeInvokeCommand({ promptFile, cwd, baseSha: requireValue(flags.base, "Specify --base <sha>"), headSha: requireValue(flags.head, "Specify --head <sha>"), model: flags.model })}\n`);
-      throw new Error(`Invoke launcher must be ${HOST_LAUNCHERS.join(" or ")}`);
-    }
-    throw new Error(`Use fr machines invoke ${HOST_LAUNCHERS.join("|")} --prompt-file <path>`);
-  }
-
-  if (command === "workflow") {
-    const role = positional[0] || "shared";
-    const markdown = await readFile(path.join(runtimeRoot, "docs", "fr-workflow.md"), "utf8");
-    if (role === "shared") return process.stdout.write(markdown);
-    const heading = { coordinator: "Repository coordinator", workstream: "Workstream owner", reviewer: "Reviewer" }[role];
-    if (!heading) throw new Error("Workflow role must be shared, coordinator, workstream, or reviewer");
-    const sections = markdown.split(/^## /m).slice(1).map((part) => ({ title: part.slice(0, part.indexOf("\n")).trim(), body: part.slice(part.indexOf("\n") + 1).trim() }));
-    return process.stdout.write(`${sections.filter((section) => ["Shared contract", heading].includes(section.title)).map((section) => `## ${section.title}\n\n${section.body}`).join("\n\n")}\n`);
-  }
   throw new Error(`Unknown command: ${command}\n\n${usage()}`);
 }
 

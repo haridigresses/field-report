@@ -1,6 +1,7 @@
 import path from "node:path";
-import { quote } from "./hooks.mjs";
 import { launchEntry, modelsLaunchedBy } from "./seats.mjs";
+
+export function quote(value) { return `'${String(value).replaceAll("'", "'\"'\"'")}'`; }
 
 export const LOGIN_SHELL = "zsh";
 export const HOST_LAUNCHERS = ["codex", "claude"];

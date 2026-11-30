@@ -3,4 +3,3 @@
 
 # Field Report state belongs under ~/.local/state/field-report, never in source.
 .field-report-state/
-projection.json
