@@ -1,12 +1,6 @@
 import { REVIEW_ROLES } from "./seats.mjs";
 
 const SCORE_KEYS = ["mergeReadiness", "structuralRisk", "implementationQuality", "evidenceConfidence", "outcomeConfidence"];
-const SIGNAL_VALUES = {
-  necessity: ["necessary", "questionable_roi"],
-  scopeDrift: ["none", "minor", "material"],
-  contractIntegrity: ["sound", "mixed", "broken"],
-  evidenceQuality: ["strong", "mixed", "weak"]
-};
 
 export { REVIEW_ROLES };
 
@@ -22,9 +16,8 @@ function strings(value, label) {
 // keeps. Identity (brief, kind, role, target, model) comes from the brief.
 export function validateReview(input, brief) {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Review envelope must be an object");
-  if (input.reviewComplete !== true || input.independent !== true) throw new Error("Review requires reviewComplete=true and independent=true");
   if (!["GO", "NO_GO"].includes(input.verdict)) throw new Error("Review verdict must be GO or NO_GO");
-  if (!Array.isArray(input.findings)) throw new Error("Review findings must be a nonblank string array");
+  for (const field of ["findings", "unresolved", "questions"]) if (!Array.isArray(input[field])) throw new Error(`Review ${field} must be a string array (empty is fine)`);
   const findings = strings(input.findings, "findings");
   const unresolved = strings(input.unresolved, "unresolved");
   const questions = strings(input.questions, "questions");
@@ -34,26 +27,17 @@ export function validateReview(input, brief) {
   for (const key of SCORE_KEYS) {
     const value = input.scores?.[key];
     if (!Number.isInteger(value) || value < 0 || value > 100) throw new Error(`${key} must be an integer from 0 to 100`);
-    if (!String(input.scoreRationale?.[key] || "").trim()) throw new Error(`${key} requires explanatory rationale`);
   }
+  if (!String(input.simplerPath || "").trim()) throw new Error("simplerPath must explain alternatives considered and discarded, or state that none were found");
   const model = String(brief.model || input.model || "").trim();
   if (!model) throw new Error("Review requires a model id; pass --model");
-  const record = {
+  return {
     type: "review", briefId: brief.id, kind: brief.kind, role: brief.role, model,
     head: brief.head, baseHead: brief.baseHead, ...(brief.tree ? { tree: brief.tree } : {}),
     verdict: input.verdict, findings, unresolved, questions, summary: input.summary,
     scores: Object.fromEntries(SCORE_KEYS.map((key) => [key, input.scores[key]])),
-    scoreRationale: Object.fromEntries(SCORE_KEYS.map((key) => [key, input.scoreRationale[key]]))
+    simplerPath: input.simplerPath
   };
-  if (brief.kind === "mrr") {
-    for (const [key, values] of Object.entries(SIGNAL_VALUES)) {
-      if (!values.includes(input[key])) throw new Error(`${key} must be one of: ${values.join(", ")}`);
-      record[key] = input[key];
-    }
-    if (!String(input.simplerPath || "").trim()) throw new Error("simplerPath must explain alternatives considered and discarded, or state that none were found");
-    record.simplerPath = input.simplerPath;
-  }
-  return record;
 }
 
 const mrrReviews = (entries) => entries.filter((entry) => entry.type === "review" && entry.kind === "mrr");

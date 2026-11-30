@@ -10,12 +10,11 @@ const brief = (role, extras = {}) => ({ id: `b${(counter += 1)}`, kind: role ===
 
 function envelope(extras = {}) {
   return {
-    reviewComplete: true, independent: true, verdict: extras.verdict || "GO", findings: extras.findings || [], unresolved: extras.unresolved || [],
+    verdict: extras.verdict || "GO", findings: extras.findings || [], unresolved: extras.unresolved || [], questions: extras.questions || [],
     summary: "Complete adversarial review",
     scores: { mergeReadiness: 90, structuralRisk: 10, implementationQuality: 88, evidenceConfidence: 92, outcomeConfidence: 91 },
-    scoreRationale: { mergeReadiness: "Ready", structuralRisk: "Low", implementationQuality: "Strong", evidenceConfidence: "Direct", outcomeConfidence: "Supported" },
-    necessity: "necessary", simplerPath: "None found.", scopeDrift: "none", contractIntegrity: "sound", evidenceQuality: "strong",
-    ...(extras.questions ? { questions: extras.questions } : {}), ...(extras.model ? { model: extras.model } : {})
+    simplerPath: "None found.",
+    ...(extras.model ? { model: extras.model } : {})
   };
 }
 
@@ -24,13 +23,15 @@ const panel = (extras = {}) => REVIEW_ROLES.map((role) => review(role, extras[ro
 const accept = (findingId) => ({ type: "accept", findingId, reason: "Unlikely and fails safe", actor: "user" });
 
 test("a review keeps only known fields, takes identity from its brief, and needs a model", () => {
-  const recorded = validateReview({ ...envelope(), provider: "openai", delegationId: "x", reconciled: [] }, brief("design"));
+  const recorded = validateReview({ ...envelope(), provider: "openai", delegationId: "x", scoreRationale: {}, necessity: "necessary" }, brief("design"));
   assert.equal(recorded.model, "some-model");
   assert.equal(recorded.head, head);
-  for (const key of ["provider", "delegationId", "reconciled"]) assert.equal(key in recorded, false);
+  for (const key of ["provider", "delegationId", "scoreRationale", "necessity"]) assert.equal(key in recorded, false);
+  for (const key of ["findings", "unresolved", "questions"]) assert.throws(() => validateReview({ ...envelope(), [key]: undefined }, brief("design")), new RegExp(`${key} must be a string array`));
+  assert.throws(() => validateReview({ ...envelope(), simplerPath: " " }, brief("design")), /simplerPath/);
   assert.throws(() => validateReview(envelope(), brief("crr")), /requires a model id/);
   assert.equal(validateReview(envelope({ model: "any-local-model" }), brief("crr")).model, "any-local-model");
-  assert.equal("necessity" in validateReview(envelope({ model: "m" }), brief("crr")), false);
+  assert.equal(validateReview(envelope({ model: "m" }), brief("crr")).simplerPath, "None found.", "every seat keeps simplerPath");
 });
 
 test("a verdict must match its findings; questions are kept", () => {

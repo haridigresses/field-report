@@ -21,7 +21,7 @@ test("the example config seats a three-lab panel and ships read-only launch comm
     intent: ["claude-opus-5-5", "claude-fable-5-1", "claude-fable-5"]
   });
   const commands = Object.values(config.models).map((model) => model.launch).join("\n");
-  for (const cli of [/codex exec .*-s read-only --ignore-user-config/, /fr-cursor-review --model cursor-grok-4\.6-high --print --mode plan --output-format text/, /claude --print .*--strict-mcp-config --mcp-config '\{"mcpServers":\{\}\}'/, /agy --disable-slash-commands .*"deny": \["write_file\(\*\)", "edit_file\(\*\)", "mcp\(\*\)"\]/]) assert.match(commands, cli);
+  for (const cli of [/codex exec .*-s read-only --ignore-user-config/, /fr-cursor-review --model cursor-grok-4\.6-high --print --output-format text --sandbox disabled/, /claude --print .*--strict-mcp-config --mcp-config '\{"mcpServers":\{\}\}'/, /agy --disable-slash-commands .*"deny": \["write_file\(\*\)", "edit_file\(\*\)", "mcp\(\*\)"\]/]) assert.match(commands, cli);
   // Plain-text output: recording finds the JSON object, so no CLI needs its own unwrapper.
   assert.doesNotMatch(commands, /claude-aws|--json|--output-format (json|stream-json)|devin/);
 });

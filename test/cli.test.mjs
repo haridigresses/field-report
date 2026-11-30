@@ -50,10 +50,9 @@ async function feature({ repo }) {
 
 function envelope(verdict = "GO", extras = {}) {
   return {
-    reviewComplete: true, independent: true, verdict, findings: [], unresolved: [], summary: "Reviewed",
+    verdict, findings: [], unresolved: [], questions: [], summary: "Reviewed",
     scores: { mergeReadiness: 90, structuralRisk: 10, implementationQuality: 80, evidenceConfidence: 90, outcomeConfidence: 80 },
-    scoreRationale: { mergeReadiness: "n", structuralRisk: "n", implementationQuality: "n", evidenceConfidence: "n", outcomeConfidence: "n" },
-    necessity: "necessary", simplerPath: "None found.", scopeDrift: "none", contractIntegrity: "sound", evidenceQuality: "strong",
+    simplerPath: "None found.",
     ...extras
   };
 }
@@ -146,10 +145,14 @@ test("recording settles a seat once per head; a user's acceptance or a newer hea
   await fr(["accept", "--finding", "F1", "--reason", "Fails safe", "--actor", "user"], ctx.repo, ctx.state);
   const ready = await fr(["gate", "open"], ctx.repo, ctx.state);
   assert.match(ready, /READY on this HEAD/);
+  assert.equal(JSON.parse(await readFile(path.join(ctx.state, "briefs", `${ids.intent}.out`), "utf8")).findings[0], "Unlikely edge", "the raw output is kept beside the brief");
+  assert.doesNotMatch(await readFile(path.join(ctx.state, "branches", "sample", "feature.jsonl"), "utf8"), /sourceText/);
   assert.match(ready, /intent F1 accepted by user: Fails safe/);
 
-  // A newer commit carries the GOs; fr mrr --seat reruns one seat with its own open findings.
+  // A newer commit carries the GOs; a rerun lists the accepted finding as settled.
   await commit(ctx.repo, "next.txt", "next\n", "Follow-up");
+  const rerun = briefIds(await fr(["mrr", "--seat", "intent"], ctx.repo, ctx.state)).intent;
+  assert.match(await readFile(path.join(ctx.state, "briefs", `${rerun}.md`), "utf8"), /accepted by the user; don't re-raise them:\n- F1: Unlikely edge/);
   assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY \(carried; not reviewed on this HEAD by: correctness, design, intent\)/);
   await writeFile(path.join(ctx.repo, "dirty.txt"), "x\n");
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /BLOCKED\n- checkout has uncommitted changes/);
@@ -169,6 +172,7 @@ test("a seat rerun after a fix verifies that seat's own open findings", async ()
 test("review state is keyed to the branch, and a reused branch name starts fresh after a merge", async () => {
   const ctx = await fixture();
   await feature(ctx);
+  await fr(["decide", "Old work's decision"], ctx.repo, ctx.state);
   const ids = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
   for (const role of ["correctness", "design", "intent"]) await recordMrr(ctx, ids[role], envelope());
   assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY on this HEAD/);
@@ -178,13 +182,17 @@ test("review state is keyed to the branch, and a reused branch name starts fresh
 
   // Merge feature into main, then reuse the branch name for new work.
   await git(["checkout", "-q", "main"], ctx.repo);
-  await git(["merge", "-q", "--ff-only", "feature"], ctx.repo);
+  await git(["merge", "-q", "--no-ff", "-m", "Merge feature", "feature"], ctx.repo);
   await git(["push", "-q", "origin", "main"], ctx.repo);
   await git(["fetch", "-q", "origin"], ctx.repo);
   await git(["branch", "-q", "-D", "feature"], ctx.repo);
   await git(["checkout", "-q", "-b", "feature"], ctx.repo);
+  await fr(["decide", "New work's decision"], ctx.repo, ctx.state);
   await commit(ctx.repo, "again.txt", "again\n", "New work on a reused name");
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /missing correctness review/);
+  const status = await fr(["status"], ctx.repo, ctx.state);
+  assert.match(status, /Decisions:\n- New work's decision$/m);
+  assert.doesNotMatch(status, /Old work's decision/);
 });
 
 test("flags are checked: unknown ones, --flag=value, and a missing value are errors", async () => {
@@ -196,6 +204,8 @@ test("flags are checked: unknown ones, --flag=value, and a missing value are err
   assert.match(await frFails(["ui", "--port"], ctx.repo, ctx.state), /Specify --port <value>/);
   assert.match(await frFails(["status", "--verbose"], ctx.repo, ctx.state), /Unknown flag --verbose for fr status$/m);
   assert.match(await fr(["project", "update", "sample", "--base", "develop", "--clear-todos-reference"], ctx.repo, ctx.state), /Updated project sample/);
+  assert.match(await fr(["project", "update", "sample", "--label", "update"], ctx.repo, ctx.state), /Updated project sample/, "a value equal to a positional is still a value");
+  assert.match(await fr(["project", "list"], ctx.repo, ctx.state), /^sample\tdevelop/m);
 });
 
 test("briefing a seat or a staged tree again reuses its open brief", async () => {
@@ -203,8 +213,10 @@ test("briefing a seat or a staged tree again reuses its open brief", async () =>
   await feature(ctx);
   const first = briefIds(await fr(["mrr", "--seat", "intent"], ctx.repo, ctx.state)).intent;
   const again = await fr(["mrr", "--seat", "intent"], ctx.repo, ctx.state);
-  assert.match(again, new RegExp(`^intent: brief ${first} \\(already open\\)`, "m"));
+  assert.match(again, new RegExp(`^intent: brief ${first} \\(already open; prompt refreshed\\)`, "m"));
   assert.match(again, /launch: /);
+  await fr(["mrr", "--seat", "intent", "--notes", "Added later"], ctx.repo, ctx.state);
+  assert.match(await readFile(path.join(ctx.state, "briefs", `${first}.md`), "utf8"), /Author's notes:\nAdded later/, "a reused brief's prompt picks up new notes");
   assert.notEqual(briefIds(await fr(["mrr", "--seat", "intent", "--model", "claude-fable-5-1"], ctx.repo, ctx.state)).intent, first, "another model is another brief");
   await writeFile(path.join(ctx.repo, "README.md"), "staged\n");
   await git(["add", "README.md"], ctx.repo);

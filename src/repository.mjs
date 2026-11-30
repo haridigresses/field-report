@@ -47,11 +47,14 @@ export async function crrTarget(cwd = process.cwd()) {
   return { kind: "crr", branch: state.branch, head: state.head, baseHead: state.head, tree, repoRoot: state.root };
 }
 
+export async function mergeBase(project, head, repoRoot) {
+  return run("git", ["merge-base", `refs/remotes/origin/${project.baseBranch}`, head], repoRoot);
+}
+
 // MRR reviews HEAD against its merge base with origin/<base>.
 export async function mrrTarget(project, cwd = process.cwd()) {
   const state = await checkout(cwd);
-  const base = `refs/remotes/origin/${project.baseBranch}`;
-  const baseHead = await run("git", ["merge-base", base, state.head], state.root);
+  const baseHead = await mergeBase(project, state.head, state.root);
   if (baseHead === state.head) throw new Error(`MRR needs commits on ${state.branch} beyond origin/${project.baseBranch}`);
   return { kind: "mrr", branch: state.branch, head: state.head, baseHead, repoRoot: state.root };
 }
