@@ -136,7 +136,7 @@ State is one append-only log per project and branch under the state folder, plus
 }
 ```
 
-Each model has a launch command. The placeholders are `{prompt}`, `{output}` and `{repo}` (filled in shell-quoted), `{model}`, and `{diff}`, the exact read-only `git diff` command for the target. Each seat lists the models that may fill it; the first is the default. A model in no seat can still run CRR. Have each command print plain text: recording looks for the JSON object in whatever the reviewer wrote, so a new CLI needs no code. The shipped example has read-only commands for Codex, Claude Code (no MCP), Cursor in plan mode through `fr-cursor-review` (which hides user-level Cursor MCP), and Antigravity in plan mode. `fr seats` prints the panel; `fr ui` edits models, seats and projects at `http://127.0.0.1:4177/settings`.
+Each model has a launch command. The placeholders are `{prompt}`, `{output}` and `{repo}` (filled in shell-quoted), `{model}`, and `{diff}`, the exact read-only `git diff` command for the target. Each seat lists the models that may fill it; the first is the default. A model in no seat can still run CRR. Have each command print plain text: recording looks for the JSON object in whatever the reviewer wrote, so a new CLI needs no code. The shipped example has read-only commands for Codex, Claude Code (no MCP), Cursor in plan mode through `fr-cursor-review` (which hides user-level Cursor MCP), and Antigravity, kept read-only by its allowlist of inspection commands and its write, edit and MCP denies. (It runs without `--sandbox`, which cannot read a worktree's git folder outside the checkout.) `fr seats` prints the panel; `fr ui` edits models, seats and projects at `http://127.0.0.1:4177/settings`.
 
 ## License
 

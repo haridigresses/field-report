@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeReview, parseEnvelope } from "../src/envelope.mjs";
 import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, openReasons, readyLabel, REVIEW_ROLES, seatStatus, validateReview } from "../src/policy.mjs";
-import { ancestorHeads, checkout, commitMessages, crrTarget, diffInventory, gitCommonDir, inspectCommand, mrrTarget, projectFor, pullRequest } from "../src/repository.mjs";
+import { ancestorHeads, checkout, commitMessages, crrTarget, diffInventory, gitCommonDir, inspectCommand, mrrTarget, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
 import { configSource, launchCommand, loadConfig } from "../src/seats.mjs";
 import { createStore, defaultStateRoot, destinationTarget } from "../src/store.mjs";
 import { doctor, formatDoctor } from "../src/doctor.mjs";
@@ -41,16 +41,35 @@ fr hook session-start                         SessionStart hook: one line in a r
 Seats: ${REVIEW_ROLES.join(", ")}. Field Report prints launch commands; it does not run reviewers, open pull requests, or merge.`;
 }
 
-function parse(values) {
-  const positional = [];
+// The flags each command takes: valued ones need a value, the rest take none.
+const PROJECT_FLAGS = { valued: ["repo", "label", "github", "base", "todos", "todos-reference", "plans", "plans-reference"], bare: ["clear-todos-reference", "clear-plans-reference"] };
+const FLAGS = {
+  crr: { valued: ["model", "record", "brief"] },
+  mrr: { valued: ["seat", "model", "notes", "brr", "record", "brief"] },
+  accept: { valued: ["finding", "reason", "actor"] },
+  "project add": PROJECT_FLAGS,
+  "project update": PROJECT_FLAGS,
+  ui: { valued: ["port"] }
+};
+
+function parse(command, values) {
+  const positional = values.filter((value) => !value.startsWith("--"));
+  const spec = FLAGS[command] || FLAGS[`${command} ${positional[0]}`] || {};
+  const valued = spec.valued || [];
+  const bare = spec.bare || [];
   const flags = {};
   for (let index = 0; index < values.length; index += 1) {
     const value = values[index];
-    if (!value.startsWith("--")) { positional.push(value); continue; }
+    if (!value.startsWith("--")) continue;
     const name = value.slice(2);
+    if (name.includes("=")) throw new Error(`Write ${value.split("=")[0]} <value>, not ${value}`);
+    if (bare.includes(name)) { flags[name] = true; continue; }
+    if (!valued.includes(name)) throw new Error(`Unknown flag --${name} for fr ${command}${[...valued, ...bare].length ? `; it takes ${[...valued, ...bare].map((flag) => `--${flag}`).join(", ")}` : ""}`);
     const next = values[index + 1];
-    if (next == null || next.startsWith("--")) flags[name] = true;
-    else { flags[name] = next; index += 1; }
+    if (next == null || next.startsWith("--")) throw new Error(`Specify --${name} <value>`);
+    flags[name] = next;
+    index += 1;
+    positional.splice(positional.indexOf(next), 1);
   }
   return { positional, flags };
 }
@@ -65,9 +84,7 @@ const optional = (flags, name) => (flags[name] == null ? null : text(flags, name
 
 // --todos/--plans pick a service; --<name>-reference says where in it.
 function destinationFlags(flags, name) {
-  for (const flag of [name, `${name}-reference`]) if (flags[flag] === true) throw new Error(`Specify --${flag} <value>`);
   const clear = flags[`clear-${name}-reference`];
-  if (clear != null && clear !== true) throw new Error(`--clear-${name}-reference takes no value`);
   if (flags[name] == null && flags[`${name}-reference`] == null && !clear) return null;
   return { service: flags[name], reference: flags[`${name}-reference`], clearReference: Boolean(clear) };
 }
@@ -114,6 +131,15 @@ function reviewPrompt(project, brief, { inventory, decisions, intent }) {
 // Writes the prompt, records the brief, and returns the lines to print.
 async function brief(project, target, { role, model, prior = [], intent = null }) {
   const entries = await store.log(project.id, target.branch);
+  // An unrecorded brief for the same seat, target and model is reused, so
+  // briefing twice never leaves two open briefs to choose between.
+  const recorded = new Set(entries.filter((entry) => entry.type === "review").map((entry) => entry.briefId));
+  const open = entries.find((entry) => entry.type === "brief" && !recorded.has(entry.id) && entry.kind === target.kind && entry.role === role && entry.head === target.head && entry.baseHead === target.baseHead && entry.tree === target.tree && (entry.model ?? null) === (model ?? null));
+  if (open) {
+    const files = { prompt: open.prompt, output: open.prompt.replace(/\.md$/, ".out") };
+    const launch = model ? launchCommand(model, { ...files, repo: target.repoRoot, diff: inspectCommand(open) }) : null;
+    return [`${role}: brief ${open.id} (already open)${model ? `, model ${model}` : ""}`, `  prompt: ${files.prompt}`, `  output: ${files.output}`, ...(launch ? [`  launch: ${launch}`] : [])];
+  }
   const value = { type: "brief", id: randomUUID().slice(0, 8), kind: target.kind, role, model, branch: target.branch, head: target.head, baseHead: target.baseHead, ...(target.tree ? { tree: target.tree } : {}), ...(prior.length ? { prior } : {}) };
   const files = await store.writePrompt(value.id, reviewPrompt(project, value, { inventory: await diffInventory(target), decisions: entries.filter((entry) => entry.type === "decision"), intent }));
   await store.append(project.id, target.branch, { ...value, prompt: files.prompt });
@@ -172,12 +198,15 @@ async function record(kind, flags) {
     found = briefs.find((entry) => entry.id === wanted);
     if (!found) throw new Error(`No ${kind} brief ${wanted} on ${state.branch}`);
   } else {
-    // Without an id, the brief is the unrecorded one for this branch and HEAD.
+    // Without an id, the brief is the one open for this branch and HEAD, and
+    // for CRR the tree staged now.
     const seat = optional(flags, "seat");
-    const open = briefs.filter((entry) => !recorded.has(entry.id) && entry.head === state.head && (!seat || entry.role === seat));
-    if (!open.length) throw new Error(`No unrecorded ${kind} brief for ${state.branch} at ${short(state.head)}; pass --brief <id>`);
-    if (open.length > 1 && kind === "mrr") throw new Error(`Several MRR briefs are open at ${short(state.head)} (${open.map((entry) => `${entry.role} ${entry.id}`).join(", ")}); pass --brief <id>`);
-    found = open.at(-1);
+    const tree = kind === "crr" ? await stagedTree() : undefined;
+    const open = briefs.filter((entry) => !recorded.has(entry.id) && entry.head === state.head && entry.tree === tree && (!seat || entry.role === seat));
+    const where = `${short(state.head)}${tree ? ` with staged tree ${short(tree)}` : ""}`;
+    if (!open.length) throw new Error(`No unrecorded ${kind} brief for ${state.branch} at ${where}; pass --brief <id>`);
+    if (open.length > 1) throw new Error(`Several ${kind.toUpperCase()} briefs are open at ${where} (${open.map((entry) => `${entry.role} ${entry.id}${entry.model ? ` ${entry.model}` : ""}`).join(", ")}); pass --brief <id>`);
+    found = open[0];
   }
   const review = { ...validateReview({ ...normalizeReview(parsed, found), model: optional(flags, "model") || parsed.model }, found), sourceText };
   const entry = await store.append(project.id, state.branch, review, (current) => {
@@ -267,14 +296,18 @@ async function project(action, positional, flags) {
 
 async function readStdin() {
   if (process.stdin.isTTY) return "";
-  // A host may leave stdin open; after the payload or 2s, let go of it so
-  // the process can exit.
+  // A host may leave stdin open: take the payload once it parses, or give up
+  // after 2s for a host that sends nothing, then let go of stdin so fr exits.
   return new Promise((resolve) => {
     let data = "";
     const done = () => { clearTimeout(timer); process.stdin.removeAllListeners("data"); process.stdin.destroy(); resolve(data); };
     const timer = setTimeout(done, 2000);
     process.stdin.setEncoding("utf8");
-    process.stdin.on("data", (chunk) => { data += chunk; });
+    // Hosts send one JSON object; stop as soon as it is complete.
+    process.stdin.on("data", (chunk) => {
+      data += chunk;
+      try { const value = JSON.parse(data); if (value && typeof value === "object" && !Array.isArray(value)) done(); } catch {}
+    });
     process.stdin.on("end", done);
     process.stdin.on("error", done);
   });
@@ -299,7 +332,7 @@ async function sessionStart() {
 
 async function main() {
   const command = process.argv[2] || "help";
-  const { positional, flags } = parse(process.argv.slice(3));
+  const { positional, flags } = parse(command, process.argv.slice(3));
   let lines;
   if (["help", "--help", "-h"].includes(command)) lines = [usage()];
   else if (command === "crr") lines = flags.record != null ? await record("crr", flags) : await crr(flags);

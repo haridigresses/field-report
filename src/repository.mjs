@@ -33,6 +33,11 @@ export async function checkout(cwd = process.cwd()) {
   return { root, branch, head, dirty: Boolean(status) };
 }
 
+// The tree git would commit now.
+export async function stagedTree(cwd = process.cwd()) {
+  return run("git", ["write-tree"], (await checkout(cwd)).root);
+}
+
 // CRR reviews the staged tree against HEAD.
 export async function crrTarget(cwd = process.cwd()) {
   const state = await checkout(cwd);

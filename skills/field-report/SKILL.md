@@ -11,7 +11,7 @@ Everything is keyed to the repository and the current branch. Worktrees of a reg
 
 ## The reviews
 
-**CRR (commit-ready review)**, before a commit you intend to keep. Stage the change, run `fr crr`, and give the brief to one or two fresh reviewers. Any model works; a fast or local one is fine. Fix what they find that is worth fixing, then commit. Record each result with `fr crr --record <output>`. WIP commits and amends are your call. CRR shows up in `fr status` and never affects `fr gate open`.
+**CRR (commit-ready review)**, before a commit you intend to keep. Stage the change and run `fr crr`. Any model works; a fast or local one is fine. Each brief records one review, so for a second reviewer run `fr crr` again with a different `--model` (running it again with the same model hands back the same open brief). Record each result with `fr crr --record <output>` before you `git commit`: the brief belongs to the staged tree on the current HEAD, and the commit moves HEAD. If you fix findings, restage and brief the new tree. Then commit. WIP commits and amends are your call. CRR shows up in `fr status` and never affects `fr gate open`.
 
 **MRR (merge-ready review)**, before a pull request is opened. Fetch `origin` so `origin/<base>` is current, then run `fr mrr`. It briefs three seats:
 

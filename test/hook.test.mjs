@@ -34,7 +34,7 @@ test("the SessionStart hook prints one line in a registered repo, in each host's
   assert.deepEqual([hook(repo, {}).status, hook(repo, {}).stdout], [0, ""], "a broken state file still exits 0");
 });
 
-test("the SessionStart hook exits even when the host leaves stdin open", async () => {
+test("the SessionStart hook answers as soon as the payload is complete, even with stdin left open", async () => {
   const state = await mkdtemp(path.join(os.tmpdir(), "fr-hook-open-"));
   const child = spawn(process.execPath, [cli, "hook", "session-start"], { cwd: os.tmpdir(), env: { ...process.env, FIELD_REPORT_STATE_ROOT: state }, stdio: ["pipe", "pipe", "pipe"] });
   child.stdin.write("{\"cwd\":\"/\"}");
@@ -44,5 +44,5 @@ test("the SessionStart hook exits even when the host leaves stdin open", async (
     child.on("exit", (status) => { clearTimeout(timer); resolve(status); });
   });
   assert.equal(code, 0);
-  assert.ok(Date.now() - started < 6000);
+  assert.ok(Date.now() - started < 1500, "no wait for EOF or the 2s fallback");
 });

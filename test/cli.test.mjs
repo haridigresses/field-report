@@ -186,3 +186,42 @@ test("review state is keyed to the branch, and a reused branch name starts fresh
   await commit(ctx.repo, "again.txt", "again\n", "New work on a reused name");
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /missing correctness review/);
 });
+
+test("flags are checked: unknown ones, --flag=value, and a missing value are errors", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  assert.match(await frFails(["mrr", "--seat=intent"], ctx.repo, ctx.state), /Write --seat <value>, not --seat=intent/);
+  assert.match(await frFails(["project", "update", "sample", "--branch", "main"], ctx.repo, ctx.state), /Unknown flag --branch for fr project; it takes --repo/);
+  assert.match(await frFails(["project", "update", "sample", "--base"], ctx.repo, ctx.state), /Specify --base <value>/);
+  assert.match(await frFails(["ui", "--port"], ctx.repo, ctx.state), /Specify --port <value>/);
+  assert.match(await frFails(["status", "--verbose"], ctx.repo, ctx.state), /Unknown flag --verbose for fr status$/m);
+  assert.match(await fr(["project", "update", "sample", "--base", "develop", "--clear-todos-reference"], ctx.repo, ctx.state), /Updated project sample/);
+});
+
+test("briefing a seat or a staged tree again reuses its open brief", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  const first = briefIds(await fr(["mrr", "--seat", "intent"], ctx.repo, ctx.state)).intent;
+  const again = await fr(["mrr", "--seat", "intent"], ctx.repo, ctx.state);
+  assert.match(again, new RegExp(`^intent: brief ${first} \\(already open\\)`, "m"));
+  assert.match(again, /launch: /);
+  assert.notEqual(briefIds(await fr(["mrr", "--seat", "intent", "--model", "claude-fable-5-1"], ctx.repo, ctx.state)).intent, first, "another model is another brief");
+  await writeFile(path.join(ctx.repo, "README.md"), "staged\n");
+  await git(["add", "README.md"], ctx.repo);
+  const crr = briefIds(await fr(["crr"], ctx.repo, ctx.state)).crr;
+  assert.equal(briefIds(await fr(["crr"], ctx.repo, ctx.state)).crr, crr);
+  // Two open CRR briefs on one tree: recording without --brief refuses to guess.
+  const second = briefIds(await fr(["crr", "--model", "other-model"], ctx.repo, ctx.state)).crr;
+  const plain = path.join(ctx.root, "plain-crr.json");
+  await writeFile(plain, JSON.stringify(envelope()));
+  assert.match(await frFails(["crr", "--record", plain, "--model", "m"], ctx.repo, ctx.state), /Several CRR briefs are open at \w+ with staged tree \w+ .*pass --brief/);
+  await fr(["crr", "--record", plain, "--brief", second], ctx.repo, ctx.state);
+  const file = path.join(ctx.root, "crr.json");
+  await writeFile(file, JSON.stringify(envelope()));
+  await fr(["crr", "--record", file, "--model", "m"], ctx.repo, ctx.state);
+  assert.notEqual(briefIds(await fr(["crr"], ctx.repo, ctx.state)).crr, crr, "a recorded brief is not reused");
+  // A brief binds to its staged tree: after restaging, the old brief is not found.
+  await writeFile(path.join(ctx.repo, "README.md"), "restaged\n");
+  await git(["add", "README.md"], ctx.repo);
+  assert.match(await frFails(["crr", "--record", file, "--model", "m"], ctx.repo, ctx.state), /No unrecorded crr brief for feature at \w+ with staged tree \w+/);
+});
