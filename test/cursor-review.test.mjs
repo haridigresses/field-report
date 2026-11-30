@@ -95,9 +95,32 @@ test("the isolated home gets a patched copy of the CLI config: no writes, read-o
   assert.equal(patched.approvalMode, "allowlist");
   assert.equal(patched.sandbox.mode, "disabled");
   assert.deepEqual(patched.permissions, READ_ONLY_PERMISSIONS);
-  assert.deepEqual(READ_ONLY_PERMISSIONS.deny, ["Write(**)", "Write(/**)"]);
-  assert.ok(READ_ONLY_PERMISSIONS.allow.every((rule) => /^Shell\((git:(diff|show|log|status|ls-files)\*|cat|head|tail|wc|grep|rg|ls)\)$/.test(rule)));
+  for (const rule of ["Write(**)", "Write(/**)"]) assert.ok(READ_ONLY_PERMISSIONS.deny.includes(rule));
+  assert.ok(READ_ONLY_PERMISSIONS.allow.every((rule) => /^Shell\((git:(diff --no-ext-diff|show|log)\*|cat|head|tail|wc|grep|ls)\)$/.test(rule)));
+  assert.ok(!READ_ONLY_PERMISSIONS.allow.some((rule) => rule.includes("rg")), "rg --pre runs programs");
+  for (const rule of ["Shell(git:*--output*)", "Shell(git:*--ext-diff*)"]) assert.ok(READ_ONLY_PERMISSIONS.deny.includes(rule));
   assert.equal(await readFile(real, "utf8"), original);
   assert.equal(await readlink(path.join(isolated, ".cursor", "agent-cli-state.json")), path.join(home, ".cursor", "agent-cli-state.json"));
+});
+
+test("fr-cursor-review runs when its path has a space or goes through a symlink", async (t) => {
+  const { execFile } = await import("node:child_process");
+  const { chmod, copyFile, symlink } = await import("node:fs/promises");
+  const root = await mkdtemp(path.join(os.tmpdir(), "fr cursor space-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const script = path.join(root, "with space", "fr-cursor-review.mjs");
+  await mkdir(path.dirname(script), { recursive: true });
+  await copyFile(path.resolve("bin/fr-cursor-review.mjs"), script);
+  const link = path.join(root, "linked.mjs");
+  await symlink(script, link);
+  const bin = path.join(root, "bin");
+  await mkdir(bin);
+  await writeFile(path.join(bin, "cursor-agent"), "#!/bin/sh\necho \"fake cursor-agent $*\"\n");
+  await chmod(path.join(bin, "cursor-agent"), 0o755);
+  const env = { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}` };
+  for (const entry of [script, link]) {
+    const { stdout } = await new Promise((resolve, reject) => execFile(process.execPath, [entry, "--print", "hi"], { env }, (error, out) => (error ? reject(error) : resolve({ stdout: out }))));
+    assert.equal(stdout.trim(), "fake cursor-agent --print hi", entry);
+  }
 });
 

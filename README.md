@@ -130,8 +130,10 @@ The example config ships read-only commands for:
 
 - **Codex:** its read-only sandbox.
 - **Claude Code:** only Read, Grep, Glob and the diff command, with no MCP servers.
-- **Cursor:** through `fr-cursor-review`, which gives Cursor a temporary copy of your settings that denies file writes and drops your user-level MCP servers. Your own settings aren't changed.
-- **Antigravity:** an allowlist of inspection commands, plus denies for writes, edits and MCP. It reads the brief by path, so a long brief isn't cut off.
+- **Cursor:** through `fr-cursor-review`, which gives Cursor a temporary copy of your settings that denies file writes, allows only `git diff --no-ext-diff`, `git show`, `git log`, `cat`, `head`, `tail`, `wc`, `grep` and `ls` (refusing git's `--output` and `--ext-diff`), and drops your user-level MCP servers. Cursor's own sandbox stays off, because with it on Cursor wrote files despite the deny rules. Your own settings aren't changed.
+- **Antigravity:** the same command allowlist, plus denies for writes, edits, MCP and git's `--output` and `--ext-diff`. It reads the brief by path, so a long brief isn't cut off.
+
+These limits are enforced by each CLI's own permission rules, so they are only as strong as those rules. `rg` is left out because `rg --pre` runs programs.
 
 ## Good practice
 

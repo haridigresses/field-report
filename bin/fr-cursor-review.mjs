@@ -1,20 +1,25 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 // Launch cursor-agent with HOME pointed at a temp dir holding an empty
 // user-level ~/.cursor/mcp.json and a copy of the user's CLI config patched
-// to be read-only: no file writes, no sandbox to widen shell access, and only
-// read-only inspection commands allowed. The real config is never edited.
+// to be read-only: no file writes and only read-only inspection commands.
+// Cursor's sandbox stays off: with it on, Cursor wrote files despite the
+// deny rules. The real config is never edited.
 // Repository-scoped Cursor MCP in the working tree is not hidden; reviewers
 // are still told not to use MCP.
 
 const EMPTY = `${JSON.stringify({ mcpServers: {} }, null, 2)}\n`;
+// git diff/show/log can write with --output and run programs with
+// --ext-diff, so those options are denied; rg is left out because --pre runs
+// programs.
 export const READ_ONLY_PERMISSIONS = {
-  allow: ["git:diff*", "git:show*", "git:log*", "git:status*", "git:ls-files*", "cat", "head", "tail", "wc", "grep", "rg", "ls"].map((command) => `Shell(${command})`),
-  deny: ["Write(**)", "Write(/**)"]
+  allow: ["git:diff --no-ext-diff*", "git:show*", "git:log*", "cat", "head", "tail", "wc", "grep", "ls"].map((command) => `Shell(${command})`),
+  deny: ["Write(**)", "Write(/**)", "Shell(git:*--output*)", "Shell(git:*--ext-diff*)"]
 };
 
 export function readOnlyConfig(text) {
@@ -71,7 +76,12 @@ export async function runWithEmptyUserMcp(command, args, { home = os.homedir(), 
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Compare real file URLs, so a path with spaces or through a symlink still runs.
+function isMain() {
+  try { return pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url; } catch { return false; }
+}
+
+if (isMain()) {
   runWithEmptyUserMcp("cursor-agent", process.argv.slice(2)).then((code) => { process.exitCode = code; }).catch((error) => {
     console.error(`fr-cursor-review: ${error.message}`);
     process.exitCode = 1;
