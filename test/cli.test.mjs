@@ -172,10 +172,9 @@ test("a seat rerun after a fix verifies that seat's own open findings", async ()
   assert.match(await readFile(path.join(ctx.state, "briefs", `${rerun.correctness}.md`), "utf8"), /open findings from an earlier head[\s\S]*- F1: Real bug/);
 });
 
-test("review state is keyed to the branch, and a reused branch name starts fresh after a merge", async () => {
+test("review state is keyed to the branch, and a reused branch name gets no carried reviews after a merge", async () => {
   const ctx = await fixture();
   await feature(ctx);
-  await fr(["decide", "Old work's decision"], ctx.repo, ctx.state);
   const ids = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
   for (const role of ["correctness", "design", "intent"]) await recordMrr(ctx, ids[role], envelope());
   assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY on this HEAD/);
@@ -190,12 +189,8 @@ test("review state is keyed to the branch, and a reused branch name starts fresh
   await git(["fetch", "-q", "origin"], ctx.repo);
   await git(["branch", "-q", "-D", "feature"], ctx.repo);
   await git(["checkout", "-q", "-b", "feature"], ctx.repo);
-  await fr(["decide", "New work's decision"], ctx.repo, ctx.state);
   await commit(ctx.repo, "again.txt", "again\n", "New work on a reused name");
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /missing correctness review/);
-  const status = await fr(["status"], ctx.repo, ctx.state);
-  assert.match(status, /Decisions:\n- New work's decision$/m);
-  assert.doesNotMatch(status, /Old work's decision/);
 });
 
 test("flags are checked: unknown ones, --flag=value, and a missing value are errors", async () => {
@@ -257,15 +252,6 @@ test("an oversized diff is left out of the brief in favor of the git command, an
   assert.match(big, /The diff is too large to include here\. Inspect it with this read-only command:\ngit diff --no-ext-diff --no-textconv \w{40} \w{40} --/);
   assert.doesNotMatch(big, /```diff/);
   assert.ok(big.length < 20_000);
-});
-
-test("a decision survives an amend or rebase of the commit it was recorded at", async () => {
-  const ctx = await fixture();
-  await feature(ctx);
-  await fr(["decide", "Keep it small"], ctx.repo, ctx.state);
-  await writeFile(path.join(ctx.repo, "README.md"), "amended\n");
-  await git(["commit", "-q", "-a", "--amend", "-m", "Add the feature, amended"], ctx.repo);
-  assert.match(await fr(["status"], ctx.repo, ctx.state), /Decisions:\n- Keep it small$/m);
 });
 
 test("the return contract comes before the diff, and --record stores the model that ran if the seat lists it", async () => {

@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeReview, parseEnvelope } from "../src/envelope.mjs";
 import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, openReasons, readyLabel, REVIEW_ROLES, seatStatus, validateReview } from "../src/policy.mjs";
-import { ancestorHeads, checkout, commitMessages, crrTarget, diffInventory, diffText, gitCommonDir, inspectCommand, isAncestor, mergeBase, mrrTarget, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
+import { ancestorHeads, checkout, commitMessages, crrTarget, diffInventory, diffText, gitCommonDir, inspectCommand, mrrTarget, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
 import { configSource, launchCommand, loadConfig } from "../src/seats.mjs";
 import { createStore, defaultStateRoot, destinationTarget } from "../src/store.mjs";
 import { doctor, formatDoctor } from "../src/doctor.mjs";
@@ -138,19 +138,8 @@ function reviewPrompt(project, brief, { inventory, decisions, intent, diff }) {
   return `${sections.join("\n\n")}\n`;
 }
 
-// A decision is dropped only when the HEAD it was recorded at is a strict
-// ancestor of the merge base with origin/<base>: that work was merged, so a
-// reused branch name starts clean. Decisions made at the merge base itself
-// (a new branch before its first commit) and on rewritten (amended, rebased)
-// commits stay. A squash or fast-forward merge can still carry decisions
-// into a reused branch name.
-async function decisionsFor(project, entries, head, repoRoot) {
-  const decisions = entries.filter((entry) => entry.type === "decision");
-  let base;
-  try { base = await mergeBase(project, head, repoRoot); } catch { return decisions; }
-  const merged = await Promise.all(decisions.map((entry) => entry.head !== base && isAncestor(repoRoot, entry.head, base)));
-  return decisions.filter((_, index) => !merged[index]);
-}
+// Decisions stay with the branch name; new work goes on a new branch name.
+const decisionsOf = (entries) => entries.filter((entry) => entry.type === "decision");
 
 // Writes the prompt and records the brief. An unrecorded brief for the same
 // seat, target and model is reused, with its prompt rewritten so new notes,
@@ -161,7 +150,7 @@ async function brief(project, target, { role, model, prior = [], accepted = [], 
   const recorded = new Set(entries.filter((entry) => entry.type === "review").map((entry) => entry.briefId));
   const open = entries.find((entry) => entry.type === "brief" && !recorded.has(entry.id) && entry.kind === target.kind && entry.role === role && entry.head === target.head && entry.baseHead === target.baseHead && entry.tree === target.tree && (entry.model ?? null) === (model ?? null));
   const value = { type: "brief", id: open?.id || randomUUID().slice(0, 8), kind: target.kind, role, model, branch: target.branch, head: target.head, baseHead: target.baseHead, ...(target.tree ? { tree: target.tree } : {}), ...(prior.length ? { prior } : {}), ...(accepted.length ? { accepted } : {}) };
-  const decisions = await decisionsFor(project, entries, target.head, target.repoRoot);
+  const decisions = decisionsOf(entries);
   const fullDiff = await diffText(target);
   const diff = Buffer.byteLength(fullDiff) > MAX_EMBEDDED_DIFF ? null : fullDiff;
   const files = await store.writePrompt(value.id, reviewPrompt(project, value, { inventory: await diffInventory(target), decisions, intent, diff }));
@@ -275,7 +264,7 @@ async function status() {
     const reasons = [...gate.reasons, ...openReasons({ checkout: state, target })];
     lines.push(`MRR: ${reasons.length ? "BLOCKED" : readyLabel(gate)}`, ...reasons.map((reason) => `- ${reason}`), ...gate.notes.map((note) => `- ${note}`), ...evidence(gate));
   } catch (error) { lines.push(`MRR: unavailable: ${error.message}`); }
-  const decisions = await decisionsFor(project, entries, state.head, state.root);
+  const decisions = decisionsOf(entries);
   if (decisions.length) lines.push("Decisions:", ...decisions.map((entry) => `- ${entry.text}`));
   return lines;
 }

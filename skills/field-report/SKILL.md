@@ -66,7 +66,7 @@ Ask whether each piece of the change should exist before polishing it. A finding
 
 Product behavior, domain facts, scope, data that people depend on, and one-way decisions belong to the user. Code, schema and earlier agent-written docs show what was built, not what the user wants. When a fix would change behavior, describe the concrete case first: what happens today, what would happen after, and which instruction from the user says so. If nothing does, ask, with a recommended answer, and carry on with independent work meanwhile.
 
-Record each answer with `fr decide "<the decision>"`. Every later brief on this branch carries it as settled, so reviewers stop re-raising it. When a reviewer returns a question, take it to the user rather than answering it yourself.
+Record each answer with `fr decide "<the decision>"`. Every later brief on this branch carries it as settled, so reviewers stop re-raising it. Decisions stay with the branch name, so start new work on a new branch name. When a reviewer returns a question, take it to the user rather than answering it yourself.
 
 ## Pull requests, bots and CI
 
