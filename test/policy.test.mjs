@@ -59,7 +59,7 @@ test("a seat's review of an earlier head carries forward, bounded by the ancesto
   const ancestors = new Map([[head, 0], [older, 2]]);
   const carried = evaluateMrr({ target, entries, ancestors });
   assert.equal(carried.ready, true);
-  assert.match(readyLabel(carried), /READY \(carried; not reviewed on this HEAD by: design\)/);
+  assert.match(readyLabel(carried), /READY \(carried; not reviewed on this HEAD by: design; rerun them before opening a pull request\)/);
   assert.match(carried.notes.join(" "), /dddddddddddd\.\.aaaaaaaaaaaa not reviewed by this seat/);
   // A head outside base..HEAD (a reused branch name) does not count.
   assert.match(evaluateMrr({ target, entries, ancestors: new Map([[head, 0]]) }).reasons.join(" "), /missing design review/);

@@ -159,7 +159,7 @@ test("recording settles a seat once per head; a user's acceptance or a newer hea
   await commit(ctx.repo, "next.txt", "next\n", "Follow-up");
   const rerun = briefIds(await fr(["mrr", "--seat", "intent"], ctx.repo, ctx.state)).intent;
   assert.match(await readFile(path.join(ctx.state, "briefs", `${rerun}.md`), "utf8"), /accepted by the user; don't re-raise them:\n- F1: Unlikely edge/);
-  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY \(carried; not reviewed on this HEAD by: correctness, design, intent\)/);
+  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY \(carried; not reviewed on this HEAD by: correctness, design, intent; rerun them before opening a pull request\)/);
   await writeFile(path.join(ctx.repo, "dirty.txt"), "x\n");
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /BLOCKED\n- checkout has uncommitted changes/);
 });

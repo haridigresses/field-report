@@ -166,7 +166,9 @@ async function crr(flags) {
   // CRR accepts any model; a configured one also gets its launch command.
   const lines = await brief(project, target, { role: "crr", model: optional(flags, "model") });
   lines.unshift(`CRR of the staged tree ${short(target.tree)} on ${target.branch}`);
-  lines.push("Run the launch command, or hand the prompt file to a fresh subagent with no MCP servers. Then record the result: fr crr --record <output> [--brief <id>] [--model <id>]");
+  lines.push(lines.some((line) => line.startsWith("  launch: "))
+    ? "Run the launch command, or hand the prompt file to a fresh subagent with no MCP servers. Then record the result: fr crr --record <output> [--brief <id>] [--model <id>]"
+    : "Hand the prompt file to a fresh reviewer with no MCP servers (pass --model <id> to get a configured launch command). Then record the result: fr crr --record <output> [--brief <id>] [--model <id>]");
   return lines;
 }
 

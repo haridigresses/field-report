@@ -109,7 +109,7 @@ export function evaluateMrr({ target, entries, ancestors }) {
 export function readyLabel(gate) {
   if (!gate.ready) return "BLOCKED";
   const carried = Object.values(gate.seats).filter((seat) => seat.carried).map((seat) => seat.role);
-  return carried.length ? `READY (carried; not reviewed on this HEAD by: ${carried.join(", ")})` : "READY on this HEAD";
+  return carried.length ? `READY (carried; not reviewed on this HEAD by: ${carried.join(", ")}; rerun them before opening a pull request)` : "READY on this HEAD";
 }
 
 export function openReasons({ checkout, target }) {

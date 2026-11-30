@@ -46,7 +46,7 @@ You need:
 
 - Node 20 or newer;
 - git;
-- `gh`, which `fr gate bots` uses;
+- `gh`, signed in, which `fr gate bots` uses to read the pull request for the current branch;
 - each reviewer CLI your config uses, signed in.
 
 ```sh
@@ -182,7 +182,7 @@ These limits are enforced by each CLI's own permission rules, so they are only a
 | Devin | `~/.config/devin/config.json` | `~/.config/devin/skills` |
 | Antigravity | `~/.gemini/config/plugins/field-report/hooks.json` | `~/.gemini/config/plugins/field-report/skills` |
 
-Each hook runs `~/.local/bin/fr hook session-start`. In a registered repository it prints one line saying Field Report is active. Anywhere else it prints `{}`, which hosts treat as nothing to add. It always exits 0.
+Each hook runs `~/.local/bin/fr hook session-start`. In a registered repository it adds one line of context saying Field Report is active, in the JSON shape that host expects. Anywhere else it prints `{}`, which hosts treat as nothing to add. It always exits 0.
 
 `fr --help` lists every command and flag.
 

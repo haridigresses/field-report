@@ -57,7 +57,7 @@ function stringList(value, field) {
 
 export function parseEnvelope(text) {
   const value = parseObject(text);
-  if (!value) throw new Error("Review file must contain a JSON object");
+  if (!value) throw new Error("Review file must contain a JSON object with verdict, findings, unresolved, questions, summary, scores and simplerPath");
   return value;
 }
 
