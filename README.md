@@ -1,164 +1,180 @@
 # Field Report
 
-Field Report is a thin control loop around a delivery unit. It binds repo, branch, claim, and owner session; records CRR and three-seat MRR; and gates readiness for CI bots. It does not launch reviewers, open pull requests, or merge.
+Field Report gets a coding agent's work independently reviewed before the developer sees a pull request, and keeps a record of those reviews.
 
-Each project says where todos go (GitHub Issues by default, or Linear, Notion, or Ref) and where build plans live; Field Report stores only those pointers. Each target repository's `merge-ready-review.md` owns merge quality. Your config file chooses the reviewer models (see [Seats](#seats)). Cursor Cloud Agents reach the host `codex` and `claude` CLIs through My Machines when a worker for that checkout is online.
+The reviewers are separate models, ideally from different labs. Each one starts fresh, with none of the author's conversation, and reads only the change. Field Report writes each reviewer a brief, records what comes back, and tells the developer whether the branch is READY or BLOCKED, and why. The coding agent drives all of this through the `fr` CLI and the `field-report` skill. The developer answers product questions and decides what to accept.
 
-## Core loop
+The agent can work in Claude Code, Codex, Cursor, Antigravity or Devin. Any CLI that can run read-only and print text can be a reviewer.
 
-- Coordinators and owners title their session with the key `fr identity` prints (for example `aon/owner`) where the host allows, so the user can find it. It is a label only. The user does not name agents. Reviewers take no title.
-- Before you run `git commit` on a commit you intend to keep, stop and run CRR (1–2 subagents, local models first, scores required). A green checkout hook is not CRR. WIP or amend is owner judgment. Findings are for the owner on that staged tree. `fr context` always prints the latest scores and structural risk (higher = more risk), even when the gate is blocked.
-- Keep a one-line next action with `fr update <id> --next`. It is a sticky note, not a todo ledger.
-- MRR (three seats whose valid models come from your config file; see [Seats](#seats)) before a PR is opened. Each seat is decided by its review of the commit nearest HEAD (HEAD or an ancestor); READY means every seat's deciding review is a GO, or a NO_GO whose findings the user accepted (`fr review accept`). Earlier GOs carry forward and the gate prints what each seat has not seen. After a fix, rerun only the seat that said NO_GO. A seat reviews each exact head once. Reviewers return unsettled product choices as questions; record the user's answers with `fr decide`. The full rules live in `fr workflow`. Reviews never require permission. After that, CRR through feature work and bot cycles. Final MRR only when the user asks. The agent may argue that the delta is not substantive enough to re-run the panel (diff size is a proxy for sensitivity, not the test). The user's word always rules.
-- Do not auto-open a PR. After `fr gate open`, the owner or the user may open one.
-- After bots/CI, `fr gate bots` is merge-readiness evidence, not merge permission. An empty GitHub check rollup or an unresolved review thread (bot or human) keeps that gate blocked.
-- Borderline CI flake vs real: consult one seated model (`fr seats`) once. Not a hard gate.
-- Field Report never merges.
+## The reviews
 
-## State
+| Review | When | Who reviews | Recorded? |
+|---|---|---|---|
+| **CRR**, commit-ready review | Before a commit worth keeping | One or two fresh reviewers, any model | Yes, against the staged tree |
+| **MRR**, merge-ready review | Once before opening a PR, and again when the developer asks for a final review | Three seats, each filled by a model the developer chooses | Yes, against the commit |
+| **TRR**, tabula rasa review | When the developer asks, or on a large branch | Three fresh agents asking "should this exist, and is it the simplest shape?" | No; it's advice for the developer |
+| **BRR**, build-ready review | Before work that spans several PRs | The developer and the agent, through the `brr` skill | No; the result is a plan the developer signs off on |
 
-Canonical mutable state lives outside the source checkout:
+MRR's three seats each ask a different question:
 
-```text
-~/.local/state/field-report/
-  config.json
-  projects/
-  workstreams/
-  reviews/
-  delegations/
-  dispositions/
-  events/
-  projection.json
-```
+- **correctness:** bugs, security, data integrity, error paths and tests.
+- **design:** whether each piece needs to exist, and whether it's the simplest way to do the job.
+- **intent:** whether the change does what was asked, and only that.
 
-Override this location in tests or isolated environments with `FIELD_REPORT_STATE_ROOT`.
+A reviewer returns GO or NO_GO, with findings, open questions and scores. In MRR, a NO_GO finding blocks until it's fixed and that seat reviews the fixed commit, or until the developer accepts it. A CRR NO_GO blocks nothing: it's feedback for the commit, and only MRR decides READY.
+
+## How it works
+
+1. **Brief.** On a branch, `fr mrr` (or `fr crr`) writes one prompt file per seat. Each file holds the instructions, the recorded decisions, and the exact diff under review, so reviewers never need to run git. `fr` then prints the command that launches each seat's model, filled in from the developer's config.
+2. **Review.** The agent runs those commands. Each reviewer runs read-only and prints a JSON verdict as text.
+3. **Record.** `fr mrr --record <output>` stores the verdict in the branch's log and gives each finding an id (`F1`, `F2`, …).
+4. **Gate.** `fr gate open` says READY when every seat's latest review is a GO, or a NO_GO whose findings the developer accepted. A GO carries forward as the branch moves, so ordinary fixes don't need a new panel. `fr gate bots` also checks the pull request's CI results and unresolved review threads.
+
+Agents learn the workflow from the `field-report` skill. When a session starts in a registered repo or one of its worktrees, a small hook tells the agent "Field Report is active here." Nothing is added to the repository itself, so teammates who don't use Field Report never see it.
+
+## What it doesn't do
+
+- **It doesn't run reviewers.** It prints the commands, and the agent runs them.
+- **It doesn't block anything.** There are no git hooks and no wrappers around `git` or `gh`. READY and BLOCKED are information, so anyone can still commit, push or merge.
+- **It doesn't open or merge pull requests.** The skill tells agents to wait for the developer to ask.
+- **It isn't CI.** It records model reviews; tests and CI run as before. `fr gate bots` only reads their results.
+- **It doesn't keep conversations.** Reviewers see the diff, the commit messages and the decisions recorded with `fr decide`, nothing else.
 
 ## Install
 
-Prerequisites: Node 20+, git, `gh` (signed in; `fr gate bots` uses it), and the CLI for each launcher your seat config uses: `codex`, `claude`, or `cursor-agent`, installed and signed in. Codex and Claude launches run through `zsh`.
+The developer's machine needs:
 
-```bash
+- Node 20 or newer;
+- git;
+- `gh`, signed in, which `fr gate bots` uses to read the pull request for the current branch;
+- each reviewer CLI the config uses, signed in.
+
+```sh
 git clone https://github.com/haridigresses/field-report ~/field-report
-cd ~/field-report && node scripts/install.mjs && fr init
-fr doctor
+cd ~/field-report && node scripts/install.mjs
+~/.local/bin/fr doctor
 ```
 
-Keep the clone where it is: the launchers and skill links point into it, and `git pull` updates Field Report. `fr doctor` only reads. It checks Node, git, the `fr` launcher and `PATH`, the skill links, the state root, the seat config, the CLI for each configured model (and, for Cursor, that each model id is in `cursor-agent --list-models`; for `codex` and `claude` it checks only that the CLI runs, not that you are signed in or have credits, so those surface at first launch), `gh`, and each registered project's hook. It exits nonzero while anything is FAIL. Rerun it after editing the config or adding a project.
+Install does five things:
 
-### Install with your agent
+- writes `fr` and `fr-cursor-review` to `~/.local/bin`;
+- links the skills (`field-report`, `brr`, `fr-grill-me`, `fr-ask-questions`) into each agent host it finds;
+- adds one SessionStart hook entry per host;
+- copies an example config to `~/.config/field-report/config.json` if there isn't one;
+- creates the state folder.
 
-Paste this into Claude Code, Codex, or Cursor:
+It also prints the PATH line to add if `~/.local/bin` isn't on PATH, and it refuses to overwrite anything that isn't Field Report's. Keep the clone where it is: the binaries and links point into it, and `git pull` updates Field Report.
 
-```text
-Install Field Report for me.
-1. Clone https://github.com/haridigresses/field-report to ~/field-report (or git pull if it exists), then run: node scripts/install.mjs && fr init
-2. Run fr doctor and fix what it reports. For each seat in the config file that fr seats prints on its Config line, ask me which models I have access to and edit the config so every seat's first model is one I can run. Do not guess model ids; for Cursor, use ids from cursor-agent --list-models.
-3. Ask me which repositories to register. For each, run fr project add <id> --label <label> --repo <path> --github <owner/repo>. Ask where todos go (GitHub Issues in that repo by default, or Linear, Notion, or Ref) and where build plans live (docs/plans/ by default); for anything but the defaults run fr project update <id> --todos <service> --todos-reference "<where>" and --plans <service> --plans-reference "<where>".
-4. Run fr doctor again. For each project: if doctor says a hook manager (husky, lefthook) owns the pre-commit hook, do not run fr hook install; tell me, and suggest adding `fr gate checkout` to that hook manager. Otherwise run fr hook install <id>.
-5. Finish with fr doctor and fr seats, and show me both outputs.
-Do not change anything inside my repositories except the git hook in step 4.
+Codex runs a new or changed hook only after it's trusted, so open `codex` and approve the hook under `/hooks`.
+
+**To uninstall,** run `node scripts/uninstall.mjs`. It removes exactly what install added: the hook entries, the skill links into this clone and the two binaries. Add `--purge` to also delete the review history and config.
+
+## Usage
+
+Register each repository once. Its worktrees are included.
+
+```sh
+fr project add myapp --repo ~/code/myapp --base main --github owner/myapp
 ```
 
-The installer writes `~/.local/bin/fr` and links the same canonical skill sources into `~/.codex/skills`, `~/.claude/skills`, and `~/.cursor/skills`. The skills are `field-report`, `repo-coordinator`, `workstream-orchestrator`, `brr`, `fr-grill-me`, and `fr-ask-questions`; the last two are adapted from published skills, with attribution in each file, and carry an `fr-` prefix so they never collide with your own copies. It refuses to replace a real directory at any of those paths.
+Each project also says where agents should file follow-up todos and keep plans for multi-PR work: GitHub Issues and `docs/plans/` by default, or Linear, Notion or Ref (`--todos`, `--plans`, or the settings page). Field Report stores only these pointers; the todos and plans live in those tools.
 
-Run `fr version` to see the running package version, runtime source directory, and that source checkout's Git revision. This identifies which checkout an installed launcher uses, regardless of the current working directory. A runtime without Git metadata reports the revision as unavailable.
+A typical branch:
 
-Add repositories deliberately and install hooks explicitly:
+```sh
+git add -p && fr crr                        # brief a commit-ready review of what's staged
+fr crr --record <output> --model <id>       # record it before committing
+git commit
 
-```bash
-fr project add aon --label AON --repo /path/to/aon --github owner/aon
-fr hook install aon
-fr hook status aon
+git fetch origin && fr mrr --notes "why this change exists"
+# run the three printed commands, then record each result:
+fr mrr --record <output> --brief <id>
+fr gate open                                # READY, or BLOCKED and why
+
+fr decide "Removing a project deletes its history"         # record the developer's answer to a product question
+fr accept --finding F2 --reason "Unlikely and fails safe" --actor <developer's name>
+fr gate bots                                # once the pull request is open
 ```
 
-If the repository uses a hook manager (`core.hooksPath`, as husky and lefthook set) or tracks its pre-commit hook in git, `fr hook install` refuses rather than overwrite that file, and `fr doctor` warns. Add `fr gate checkout` to the manager's pre-commit hook instead; `fr hook status` and `fr doctor` then report it as installed.
+Three more commands:
 
-Todos default to GitHub issues in the project's own repository (agents use `gh issue create`). To send them elsewhere, name the service and, in free text, where in it:
+- `fr status` shows the branch's reviews, findings and decisions.
+- `fr ui` opens a local settings page at `http://127.0.0.1:4177/settings` for reviewer models and projects.
+- `fr doctor` checks the install, the config, and that each seat has a reviewer CLI that can run on this machine. Trim the config to the CLIs installed.
 
-```bash
-fr project update aon --todos linear --todos-reference "ENG, label agent-todo"
-```
+## Choosing reviewers
 
-`--todos` is `github`, `linear`, `notion`, or `ref`. The reference is free text: a repo and label for GitHub, a team and label for Linear, a database or page for Notion, a parent ref for Ref. Changing the service drops the old reference unless you give a new one; `--clear-todos-reference` removes it. `fr context` prints it on its `Todos:` line and `fr project list` shows it. Owners need that service's CLI or MCP connector authorized; reviewers never file todos.
-
-Agents may self-register an unbound branch with `fr create`, or bind the correct existing outcome with `fr update --branch <current> --owner-task <current-task>`. The checkout hook only checks that the branch is bound. It does not run a review panel and must not grow one.
-
-Repo `.cursor/permissions.json` is Auto-review classifier steering so review CLI launches are not treated as sensitive egress. It is not a Cursor IDE executable allowlist; that remains Settings → Agents → Approvals & Execution. Reviews never require permission.
-
-Do not wrap `git commit`, add `fr catchup` / heartbeat, collapse MRR into a family panel, or put product questions in Field Report. Those were previous iterations.
-
-## Seats
-
-Field Report hardcodes no model names. Your config file lists the models valid for each MRR seat and how each model launches. The installer creates it from [`config/config.example.json`](config/config.example.json) at `~/.config/field-report/config.json` (override the path with `FIELD_REPORT_CONFIG`) and never overwrites it.
+The config lists each reviewer model with the shell command that launches it. Each seat then lists the models allowed to fill it; the first is the default.
 
 ```json
-"design": {
-  "models": [{ "id": "gemini-4-neon", "launch": "cursor", "cliModel": "gemini-4-neon-high" }]
+{
+  "schemaVersion": 2,
+  "models": {
+    "claude-opus-5-5": { "launch": "cd {repo} && claude --print ... --model {model} < {prompt} > {output}" }
+  },
+  "seats": {
+    "correctness": ["gpt-6-astra", "gpt-5.6-sol"],
+    "design": ["grok-4.6"],
+    "intent": ["claude-opus-5-5"]
+  }
 }
 ```
 
-- Each seat lists its valid models. The first is the default; `--model` picks another listed one. A model not listed for a seat cannot review it; add it to the config first.
-- The shipped example seats three labs (OpenAI, xAI, Anthropic). That is a suggestion for diversity of thought, not a rule: one model may serve every seat.
-- Model ids match through a `cursor-` prefix and effort suffixes, so `cursor-grok-4.6-high` is `grok-4.6`. A model listed in two seats launches the same way in both.
-- `launch` is `codex`, `claude`, or `cursor` (through `fr-cursor-review`). `--route native` runs any seat as a native subagent instead. `cliModel` is the id that launcher expects, when it differs (Cursor ids carry effort suffixes).
+Field Report fills in these placeholders:
 
-To edit seats and projects (including each project's plan home) in a browser instead, run `fr ui` and open `http://127.0.0.1:4177/settings`. Model fields suggest your Cursor account's models (from `cursor-agent --list-models`) and the models already in your config; any id still works. Remove a project you no longer use with `fr project remove <id>`; add `--with-workstreams` to delete its workstreams and their review records too. The page is local only, checks the config with the same rules as `fr`, and refuses to save an invalid one. When a new model ships, edit the config. `fr seats` prints the resolved panel. Each brief pins its seat's valid list, so editing the config changes new briefs only, never recorded reviews. Upgrading to seat lists is a hard cut: review evidence recorded before it is discarded, not migrated. Delete the `reviews`, `delegations`, `dispositions`, and `waivers` folders under the state root (`~/.local/state/field-report`, or `FIELD_REPORT_STATE_ROOT`), then rerun MRR on open workstreams.
+- `{prompt}`, `{output}` and `{repo}`, shell-quoted;
+- `{model}`;
+- `{diff}`, the read-only `git diff` command. A reviewer needs it only when a diff is too large (over about 300 KB) to put in the brief.
 
-### Plan home
+Adding a model or a new CLI is a config edit, not a code change. The command just has to run read-only and print text that contains the JSON verdict.
 
-Each project says where its build-ready review (BRR) plans live. The default is `docs/plans/` in the repository.
+The example config ships read-only commands for:
 
-```bash
-fr project update aon --plans ref --plans-reference "Engineering plans"
-```
+- **Codex:** its read-only sandbox.
+- **Claude Code:** only Read, Grep, Glob and the diff command, with no MCP servers.
+- **Cursor:** through `fr-cursor-review`, which gives Cursor a temporary copy of the developer's Cursor settings that denies file writes, allows only `git diff --no-ext-diff`, `git show`, `git log`, `cat`, `head`, `tail`, `wc`, `grep` and `ls` (refusing git's `--output` and `--ext-diff`), and drops user-level MCP servers. Cursor's own sandbox stays off, because with it on Cursor wrote files despite the deny rules. The real settings aren't changed.
+- **Antigravity:** no git commands except the exact `{diff}` fallback, plus `cat`, `head`, `tail`, `wc`, `grep` and `ls`, with writes, edits and MCP denied. (Its deny patterns don't reliably stop flags like `git log --output`, so git is limited to that one exact command.) It reads the brief by path, so a long brief isn't cut off.
 
-- `--plans` is `repo`, `linear`, `notion`, or `ref`. `--plans-reference` is optional free text naming the team, page, or parent document; it does not apply to `repo`. Changing the service drops the old reference unless you give a new one; `--clear-plans-reference` removes it.
-- Field Report only prints it: on the `Plans:` line of `fr context`, in `fr project list`, and in `fr identity`. The agent reads and writes the plan through its host's MCP connector for that service, and asks the user if it has none.
-- Plan homes used to live in the config file; a `plans` key there now fails with a pointer to this command.
+These limits are enforced by each CLI's own permission rules, so they are only as strong as those rules. `rg` is left out because `rg --pre` runs programs.
 
-### Seat names
+## Good practice
 
-The seats are `correctness` (bugs, security, data integrity, error paths, tests), `design` (how it is built: whether it is needed, simplicity, boundaries), and `intent` (what it does: whether it matches the stated outcome, claim, and user decisions, and only that).
+- **Use a different lab for each seat.** Three labs disagree more usefully than three models from one.
+- **Run MRR once before the PR, not on every push.** A GO carries forward. Use CRR for fixes and bot feedback, and the developer asks for a final MRR when ready to merge.
+- **Fix real findings, and accept the rest deliberately.** Weigh each finding by how likely it is and how much it would hurt. An unlikely problem that fails safely is usually worth accepting with a reason, not worth new machinery.
+- **The developer answers product questions.** When a reviewer raises one, the agent brings it to the developer and records the answer with `fr decide`. Later briefs include it, and reviewers check it against the change rather than taking it on trust.
+- **Start new work on a new branch name.** Decisions and reviews belong to the branch name.
+- **Test a new launch command on a small prompt first.** Reviewer CLIs differ in how they sandbox, prompt and print, and it's better to find out before a real review.
+- **Ask for a TRR on large or long-running branches.** It's the review most likely to say what to cut.
 
-They were renamed from `deep-code-review`, `structural-challenge`, and `fable-challenge` as a hard cut. Rename those keys in your config file. Reviews recorded under the old names are ignored, not deleted; rerun MRR on open workstreams.
+## Reference
 
-## My Machines
+**Reviewer output.** A JSON object with:
 
-Cursor Cloud Agents can invoke the host `codex` and `claude` CLIs on this host when a My Machines worker is running for the target checkout. Field Report prints the CLI recipe; Cursor owns the worker.
+- `verdict`: GO or NO_GO;
+- `findings`, `unresolved` and `questions`: lists of strings;
+- `summary`;
+- `scores`, five numbers from 0 to 100: `mergeReadiness`, `structuralRisk`, `implementationQuality`, `evidenceConfidence` and `outcomeConfidence`;
+- `simplerPath`: the simpler shape the reviewer considered.
 
-```bash
-agent worker start --name local --worker-dir /path/to/this/repo
-fr machines invoke codex --prompt-file /tmp/brief.txt --cwd /path/to/this/repo --kind review
-```
+**Files.**
 
-Start that worker for this checkout only. Route a Cloud Agent from the environment picker, or with `worker=local` / `machine=local`. See `docs/mymachines.md`. Prefer native same-type launch; Cloud Agents use the CLI. Use ordinary `claude`, never `claude-aws`.
+- State lives in `~/.local/state/field-report`: one log per project and branch, plus each brief's prompt and raw output. `FIELD_REPORT_STATE_ROOT` moves it.
+- Config lives in `~/.config/field-report/config.json`. `FIELD_REPORT_CONFIG` moves it.
 
-## Flow
+**Hosts.**
 
-```bash
-fr identity --role owner
-fr create aon-example --project aon --title "Example" --outcome "Deliver the bounded outcome" --branch cursor/example
-fr context aon-example
-fr update aon-example --next "CRR the staged tree, then commit"
-fr workflow workstream
+| Host | Hook file | Skills folder |
+|---|---|---|
+| Codex | `~/.codex/hooks.json` | `~/.codex/skills` |
+| Claude Code | `~/.claude/settings.json` | `~/.claude/skills` |
+| Cursor | `~/.cursor/hooks.json` | `~/.cursor/skills` |
+| Devin | `~/.config/devin/config.json` | `~/.config/devin/skills` |
+| Antigravity | `~/.gemini/config/plugins/field-report/hooks.json` | `~/.gemini/config/plugins/field-report/skills` |
 
-# Before git commit on a commit you intend to keep:
-fr review brief aon-example --kind crr --role crr
-fr gate crr aon-example
+Each hook runs `~/.local/bin/fr hook session-start`. In a registered repository it adds one line of context saying Field Report is active, in the JSON shape that host expects. Anywhere else it prints `{}`, which hosts treat as nothing to add. It always exits 0.
 
-fr review brief aon-example --kind mrr --role correctness
-fr review brief aon-example --kind mrr --role design
-fr review brief aon-example --kind mrr --role intent
-fr gate open aon-example
-# Owner or user may now open a pull request. Field Report does not.
-# Feature work and bot cycles use CRR. Do not re-run MRR because HEAD moved.
-
-# Earlier seat reviews carry forward. When the user asks for final MRR, rerun the seats on the current HEAD.
-# Only when the user explicitly accepts a finding:
-# fr review accept aon-example --finding F3 --reason "<the user's reason>" --actor user
-
-fr gate bots aon-example
-```
+`fr --help` lists every command and flag.
 
 ## License
 

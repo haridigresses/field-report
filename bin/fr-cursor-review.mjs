@@ -1,16 +1,33 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
-// Launch cursor-agent with HOME pointed at a temp dir that contains an empty
-// user-level ~/.cursor/mcp.json. That removes ambient user MCP servers; it does
-// not hide repository-scoped Cursor MCP in the working tree. Reviewers are
-// still instructed not to use MCP.
+// Launch cursor-agent with HOME pointed at a temp dir holding an empty
+// user-level ~/.cursor/mcp.json and a copy of the user's CLI config patched
+// to be read-only: no file writes and only read-only inspection commands.
+// Cursor's sandbox stays off: with it on, Cursor wrote files despite the
+// deny rules. The real config is never edited.
+// Repository-scoped Cursor MCP in the working tree is not hidden; reviewers
+// are still told not to use MCP.
 
 const EMPTY = `${JSON.stringify({ mcpServers: {} }, null, 2)}\n`;
-const AUTH_FILES = ["cli-config.json", "agent-cli-state.json"];
+// git diff/show/log can write with --output and run programs with
+// --ext-diff, so those options are denied; rg is left out because --pre runs
+// programs.
+export const READ_ONLY_PERMISSIONS = {
+  allow: ["git:diff --no-ext-diff*", "git:show*", "git:log*", "cat", "head", "tail", "wc", "grep", "ls"].map((command) => `Shell(${command})`),
+  deny: ["Write(**)", "Write(/**)", "Shell(git:*--output*)", "Shell(git:*--ext-diff*)"]
+};
+
+export function readOnlyConfig(text) {
+  let config = {};
+  try { config = JSON.parse(text); } catch {}
+  if (!config || typeof config !== "object" || Array.isArray(config)) config = {};
+  return { version: 1, ...config, approvalMode: "allowlist", sandbox: { ...(config.sandbox || {}), mode: "disabled" }, permissions: READ_ONLY_PERMISSIONS };
+}
 
 export function userMcpPath(home = os.homedir()) {
   return path.join(home, ".cursor", "mcp.json");
@@ -21,10 +38,10 @@ export function isolatedCursorHome(realHome = os.homedir(), platform = process.p
   const cursor = path.join(home, ".cursor");
   mkdirSync(cursor, { recursive: true });
   writeFileSync(path.join(cursor, "mcp.json"), EMPTY, { mode: 0o600 });
-  for (const name of AUTH_FILES) {
-    const source = path.join(realHome, ".cursor", name);
-    if (existsSync(source)) symlinkSync(source, path.join(cursor, name));
-  }
+  const config = path.join(realHome, ".cursor", "cli-config.json");
+  writeFileSync(path.join(cursor, "cli-config.json"), `${JSON.stringify(readOnlyConfig(existsSync(config) ? readFileSync(config, "utf8") : "{}"), null, 2)}\n`, { mode: 0o600 });
+  const state = path.join(realHome, ".cursor", "agent-cli-state.json");
+  if (existsSync(state)) symlinkSync(state, path.join(cursor, "agent-cli-state.json"));
   // macOS security resolves its default login keychain relative to HOME.
   // Keep that existing path available without copying secrets or linking Library.
   if (platform === "darwin") {
@@ -59,7 +76,12 @@ export async function runWithEmptyUserMcp(command, args, { home = os.homedir(), 
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Compare real file URLs, so a path with spaces or through a symlink still runs.
+function isMain() {
+  try { return pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url; } catch { return false; }
+}
+
+if (isMain()) {
   runWithEmptyUserMcp("cursor-agent", process.argv.slice(2)).then((code) => { process.exitCode = code; }).catch((error) => {
     console.error(`fr-cursor-review: ${error.message}`);
     process.exitCode = 1;

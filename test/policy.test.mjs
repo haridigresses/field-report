@@ -1,259 +1,96 @@
-import "./support/seats.mjs";
+import "./seats-config.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { assertSeatOpen, botsReasons, CRR_ROLE, evaluateGate, findingLedger, identityKey, latestClaimReviews, NO_GITHUB_CHECKS_REASON, openReasons, REVIEW_ROLES, seatingFor, validateReview, workstreamBotsReasons } from "../src/policy.mjs";
-import { normalizeReview } from "../src/envelope.mjs";
-import { normalizeId, seatFor } from "../src/seats.mjs";
+import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, NO_GITHUB_CHECKS_REASON, openReasons, readyLabel, REVIEW_ROLES, validateReview } from "../src/policy.mjs";
 
-const head = "a".repeat(40), baseHead = "b".repeat(40), tree = "c".repeat(40);
-const claim = "Ship the stated delivery unit";
-const workstream = { claim, claimRevision: 1, ownerTaskId: "owner" };
-const crrTarget = { head, baseHead, tree };
-const mrrTarget = { head, baseHead };
-const models = {
-  "correctness": { model: "gpt-6-astra", provider: "openai" },
-  "design": { model: "grok-4.6", provider: "cursor" },
-  "intent": { model: "claude-fable-5", provider: "anthropic" }
-};
+const head = "a".repeat(40), baseHead = "b".repeat(40), tree = "c".repeat(40), older = "d".repeat(40);
+const target = { head, baseHead };
+let counter = 0;
+const brief = (role, extras = {}) => ({ id: `b${(counter += 1)}`, kind: role === "crr" ? "crr" : "mrr", role, model: role === "crr" ? null : "some-model", head, baseHead, ...(role === "crr" ? { tree } : {}), ...extras });
 
-const mrrDelegation = (role, id = randomUUID(), extras = {}) => ({
-  id, event: "created", type: "review", role, kind: "mrr", claim, claimRevision: 1, head, baseHead,
-  model: extras.model || models[role]?.model || extras.model, route: extras.route || "cli", ownerTaskIdAtBrief: "owner",
-  seatModels: extras.seatModels || seatFor(role).models.map((entry) => entry.id)
-});
-
-const crrDelegation = (id = randomUUID(), extras = {}) => ({
-  id, event: "created", type: "review", role: CRR_ROLE, kind: "crr", claim, claimRevision: 1, head, baseHead, tree,
-  model: extras.model || "composer-2", route: extras.route || "native", ownerTaskIdAtBrief: "owner"
-});
-
-function mrrEnvelope(d, reviewerTaskId, extras = {}) {
-  const seated = models[d.role];
+function envelope(extras = {}) {
   return {
-    reviewComplete: true, independent: true, delegationId: d.id, reviewerTaskId, claim, kind: "mrr", role: d.role,
-    head, baseHead, provider: extras.provider || seated.provider, model: extras.model || d.model, route: d.route,
-    verdict: extras.verdict || "GO", findings: extras.findings || [], unresolved: extras.unresolved || [],
-    summary: extras.summary || "Complete adversarial review",
+    verdict: extras.verdict || "GO", findings: extras.findings || [], unresolved: extras.unresolved || [], questions: extras.questions || [],
+    summary: "Complete adversarial review",
     scores: { mergeReadiness: 90, structuralRisk: 10, implementationQuality: 88, evidenceConfidence: 92, outcomeConfidence: 91 },
-    scoreRationale: { mergeReadiness: "Ready", structuralRisk: "Low risk", implementationQuality: "Strong", evidenceConfidence: "Direct evidence", outcomeConfidence: "Outcome supported" },
-    necessity: "necessary", simplerPath: "No simpler reliable path was found.", scopeDrift: "none", contractIntegrity: "sound", evidenceQuality: "strong",
-    ...(extras.questions ? { questions: extras.questions } : {})
+    simplerPath: "None found.",
+    ...(extras.model ? { model: extras.model } : {})
   };
 }
 
-function crrEnvelope(d, reviewerTaskId, extras = {}) {
-  return {
-    reviewComplete: true, independent: true, delegationId: d.id, reviewerTaskId, claim, kind: "crr", role: CRR_ROLE,
-    head, baseHead, tree, provider: extras.provider || "cursor", model: extras.model || d.model, route: d.route,
-    verdict: extras.verdict || "GO", findings: extras.findings || [], unresolved: extras.unresolved || [],
-    summary: extras.summary || "Looks competent",
-    scores: { mergeReadiness: 80, structuralRisk: 20, implementationQuality: 80, evidenceConfidence: 80, outcomeConfidence: 80 },
-    scoreRationale: { mergeReadiness: "n", structuralRisk: "n", implementationQuality: "n", evidenceConfidence: "n", outcomeConfidence: "n" }
-  };
-}
+const review = (role, extras = {}) => validateReview(envelope(extras), brief(role, extras.brief));
+const panel = (extras = {}) => REVIEW_ROLES.map((role) => review(role, extras[role] || {}));
+const accept = (findingId) => ({ type: "accept", findingId, reason: "Unlikely and fails safe", actor: "user" });
 
-const mrrComplete = (role, id, extras = {}) => {
-  const d = extras.delegation || mrrDelegation(role, undefined, extras);
-  return validateReview(mrrEnvelope(d, id, extras), d);
-};
-
-const crrComplete = (id, extras = {}) => {
-  const d = extras.delegation || crrDelegation(undefined, extras);
-  return validateReview(crrEnvelope(d, id, extras), d);
-};
-
-test("a supplied provider label neither fails nor gets recorded", () => {
-  const astra = mrrDelegation("correctness");
-  const recorded = validateReview(mrrEnvelope(astra, "astra-label", { provider: "OpenAI" }), astra);
-  assert.equal(recorded.verdict, "GO");
-  assert.equal("provider" in recorded, false);
-  const crr = crrDelegation();
-  const crrRecorded = validateReview(crrEnvelope(crr, "crr-free", { provider: "OpenAI/Codex" }), crr);
-  assert.equal("provider" in crrRecorded, false);
-  assert.equal(crrRecorded.model, "composer-2");
+test("a review keeps only known fields, takes identity from its brief, and needs a model", () => {
+  const recorded = validateReview({ ...envelope(), provider: "openai", delegationId: "x", scoreRationale: {}, necessity: "necessary" }, brief("design"));
+  assert.equal(recorded.model, "some-model");
+  assert.equal(recorded.head, head);
+  for (const key of ["provider", "delegationId", "scoreRationale", "necessity"]) assert.equal(key in recorded, false);
+  for (const key of ["findings", "unresolved", "questions"]) assert.throws(() => validateReview({ ...envelope(), [key]: undefined }, brief("design")), new RegExp(`${key} must be a string array`));
+  assert.throws(() => validateReview({ ...envelope(), simplerPath: " " }, brief("design")), /simplerPath/);
+  assert.equal(validateReview(envelope(), brief("crr")).model, null, "CRR may go unnamed");
+  assert.throws(() => validateReview(envelope(), brief("design", { model: null })), /requires a model id/);
+  assert.equal(validateReview(envelope({ model: "any-local-model" }), brief("crr")).model, "any-local-model");
+  assert.equal(validateReview(envelope({ model: "m" }), brief("crr")).simplerPath, "None found.", "every seat keeps simplerPath");
 });
 
-test("model ids strip Cursor prefixes and effort variants", () => {
-  assert.equal(normalizeId("cursor-grok-4.6-high"), "grok-4.6");
-  assert.equal(normalizeId("cursor-grok-4.6-high-fast"), "grok-4.6");
-  assert.equal(normalizeId("claude-opus-5-5-medium"), "claude-opus-5-5");
-  assert.equal(normalizeId("claude-fable-5-1-thinking-high"), "claude-fable-5-1");
-  assert.equal(normalizeId("gpt-5.6-sol-medium"), "gpt-5.6-sol");
-  assert.equal(normalizeId("gemini-4-neon-high"), "gemini-4-neon");
-  assert.equal(normalizeId("composer-2"), "composer-2");
-  assert.equal(normalizeId("grok 4.6"), null);
+test("a verdict must match its findings; questions are kept", () => {
+  assert.throws(() => review("correctness", { verdict: "NO_GO" }), /NO_GO requires at least one finding/);
+  assert.throws(() => review("correctness", { findings: ["Bug"] }), /GO cannot carry findings/);
+  assert.deepEqual(review("correctness", { questions: ["Keep old reviews?"] }).questions, ["Keep old reviews?"]);
+  assert.throws(() => review("correctness", { questions: [""] }), /questions must be a nonblank string array/);
+  assert.throws(() => validateReview({ ...envelope(), verdict: "pass" }, brief("design")), /GO or NO_GO/);
 });
 
-test("crr seating accepts local models; mrr seating takes only the seat's listed models", () => {
-  assert.equal(seatingFor(CRR_ROLE).model, "local");
-  assert.equal(seatingFor(CRR_ROLE, "composer-2").model, "composer-2");
-  assert.equal(seatingFor("correctness").model, "gpt-6-astra");
-  assert.deepEqual(seatingFor("correctness").seatModels, ["gpt-6-astra", "gpt-5.6-sol"]);
-  assert.equal(seatingFor("design", "cursor-grok-4.6-high").model, "grok-4.6");
-  const fable = seatingFor("intent", "claude-fable-5");
-  assert.deepEqual([fable.model, fable.intended], ["claude-fable-5", "claude-opus-5-5"]);
-  assert.throws(() => seatingFor("intent", "claude-sonnet-5"), /claude-sonnet-5 is not a valid intent model \(valid: claude-opus-5-5, claude-fable-5-1, claude-fable-5\)\. Add it to seats\.intent\.models/);
-  assert.throws(() => seatingFor("intent", "gpt-6-astra"), /not a valid intent model/);
-  assert.throws(() => seatingFor("cheap-review"), /Unknown review role/);
-});
-
-test("identity keys live in the project namespace", () => {
-  assert.deepEqual(identityKey("aon", "coordinator"), { key: "aon/coordinator", fallback: "aon/coordinator-2" });
-  assert.deepEqual(identityKey("ad", "owner"), { key: "ad/owner", fallback: "ad/owner-2" });
-  assert.throws(() => identityKey("aon", "reviewer"), /coordinator or owner/);
-});
-
-test("crr gate needs one finding-free GO, not three personas", () => {
-  assert.equal(evaluateGate({ kind: "crr", target: crrTarget, workstream, reviews: [crrComplete("crr-1")] }).ready, true);
-  const missing = evaluateGate({ kind: "crr", target: crrTarget, workstream, reviews: [] });
+test("MRR is READY only with a deciding review from every seat; CRR findings never enter the ledger", () => {
+  const crr = review("crr", { verdict: "NO_GO", findings: ["Owner-facing gap"], model: "m" });
+  const missing = evaluateMrr({ target, entries: [crr, review("correctness")] });
   assert.equal(missing.ready, false);
-  assert.match(missing.reasons.join(" "), /missing crr/);
-  const owner = evaluateGate({ kind: "crr", target: crrTarget, workstream, reviews: [crrComplete("owner")] });
-  assert.match(owner.reasons.join(" "), /owner cannot satisfy/);
-  const later = evaluateGate({ kind: "crr", target: crrTarget, workstream, reviews: [crrComplete("crr-1"), crrComplete("crr-2", { verdict: "NO_GO", findings: ["Gap"] })] });
-  assert.equal(later.ready, false);
-  assert.match(later.reasons.join(" "), /not a finding-free GO/);
-  assert.throws(() => evaluateGate({ kind: "commit", target: crrTarget, workstream, reviews: [] }), /crr or mrr/);
-});
-
-test("crr findings do not enter the MRR finding ledger", () => {
-  const crr = crrComplete("crr-1", { verdict: "NO_GO", findings: ["Gap in tests"] });
-  const mrr = mrrComplete("design", "grok-run", { verdict: "NO_GO", findings: ["Authority boundary is unsound"] });
-  assert.deepEqual(findingLedger([crr, mrr]).map((item) => [item.id, item.role]), [["F1", "design"]]);
-});
-
-test("mrr gate requires a review from every seat", () => {
-  const reviews = [
-    mrrComplete("correctness", "sol-run"),
-    mrrComplete("design", "grok-run"),
-    mrrComplete("intent", "fable-run")
-  ];
-  assert.equal(evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews }).ready, true);
-  const missing = evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews: reviews.slice(0, 2) });
-  assert.equal(missing.ready, false);
-  assert.match(missing.reasons.join(" "), /missing intent review/);
-  assert.throws(() => evaluateGate({ kind: "coverage", target: mrrTarget, workstream, reviews }), /crr or mrr/);
-});
-
-test("a review counts only when its model is on the list its brief pinned", () => {
-  const neon = mrrDelegation("design", undefined, { model: "gemini-4-neon", seatModels: ["gemini-4-neon"] });
-  const recorded = validateReview(mrrEnvelope(neon, "neon-run", { model: "gemini-4-neon-high" }), neon);
-  assert.deepEqual([recorded.model, recorded.seatModels], ["gemini-4-neon", ["gemini-4-neon"]]);
-  const others = [mrrComplete("correctness", "astra-run"), mrrComplete("intent", "fable-run")];
-  assert.equal(evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews: [others[0], recorded, others[1]] }).ready, true);
-  const grokBrief = mrrDelegation("design");
-  assert.throws(() => validateReview(mrrEnvelope(grokBrief, "swap", { model: "gpt-6-astra" }), grokBrief), /Review model must match its exact delegation/);
-  const offList = { ...grokBrief, model: "gpt-6-astra" };
-  assert.throws(() => validateReview(mrrEnvelope(offList, "off-list"), offList), /design review model gpt-6-astra is not on its brief's valid list/);
-});
-
-test("one model may fill every seat when the config lists it there", () => {
-  const brief = (role) => mrrDelegation(role, undefined, { model: "gemini-4-neon", seatModels: ["gemini-4-neon"] });
-  const delegations = REVIEW_ROLES.map(brief);
-  const reviews = delegations.map((d, i) => validateReview(mrrEnvelope(d, `neon-${i}`), d));
-  assert.equal(evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews }).ready, true);
-  const shared = delegations.map((d) => validateReview(mrrEnvelope(d, "neon-same"), d));
-  assert.match(evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews: shared }).reasons.join(" "), /distinct reviewer task IDs/);
-});
-
-const older = "d".repeat(40);
-const at = (review, sha) => ({ ...review, head: sha });
-
-test("a seat's review of an earlier head carries forward, and the gate prints the unreviewed delta", () => {
-  const reviews = REVIEW_ROLES.map((role, i) => at(mrrComplete(role, `run-${i}`), older));
-  const carried = evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews, ancestors: new Map([[head, 0], [older, 1]]) });
-  assert.equal(carried.ready, true);
-  assert.equal(carried.notes.length, 3);
-  assert.match(carried.notes[0], /correctness: GO at dddddddddddd carried; dddddddddddd\.\.aaaaaaaaaaaa not reviewed by this seat/);
-  const unrelated = evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews, ancestors: new Map([[head, 0]]) });
-  assert.match(unrelated.reasons.join(" "), /missing correctness review/);
-});
-
-test("after a fix only the failing seat reruns", () => {
-  const before = [
-    at(mrrComplete("correctness", "sol-run"), older),
-    at(mrrComplete("design", "grok-run", { verdict: "NO_GO", findings: ["Unsound boundary"] }), older),
-    at(mrrComplete("intent", "fable-run"), older)
-  ];
-  const ancestors = new Map([[head, 0], [older, 1]]);
-  const pending = evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews: before, ancestors });
-  assert.equal(pending.ready, false);
-  assert.match(pending.reasons.join(" "), /design NO_GO at dddddddddddd; rerun this seat after the fix: F1: Unsound boundary/);
-  const rerun = [...before, mrrComplete("design", "grok-rerun")];
-  const ready = evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews: rerun, ancestors });
+  assert.match(missing.reasons.join(" "), /missing design review.*missing intent review/);
+  assert.deepEqual(findingLedger([crr]), []);
+  const ready = evaluateMrr({ target, entries: [crr, ...panel()] });
   assert.equal(ready.ready, true);
-  assert.deepEqual(ready.notes.map((note) => note.split(":")[0]), ["correctness", "intent"]);
+  assert.equal(readyLabel(ready), "READY on this HEAD");
+});
+
+test("a seat's review of an earlier head carries forward, bounded by the ancestors map", () => {
+  const entries = panel({ design: { brief: { head: older } } });
+  const ancestors = new Map([[head, 0], [older, 2]]);
+  const carried = evaluateMrr({ target, entries, ancestors });
+  assert.equal(carried.ready, true);
+  assert.match(readyLabel(carried), /READY \(carried; not reviewed on this HEAD by: design; rerun them before opening a pull request\)/);
+  assert.match(carried.notes.join(" "), /dddddddddddd\.\.aaaaaaaaaaaa not reviewed by this seat/);
+  // A head outside base..HEAD (a reused branch name) does not count.
+  assert.match(evaluateMrr({ target, entries, ancestors: new Map([[head, 0]]) }).reasons.join(" "), /missing design review/);
 });
 
 test("the reviewed commit nearest HEAD decides a seat, whatever order reviews were recorded in", () => {
-  const middle = "e".repeat(40);
-  const reviews = [
-    mrrComplete("correctness", "sol-run"),
-    at(mrrComplete("design", "grok-new", { verdict: "NO_GO", findings: ["Newer defect"] }), middle),
-    at(mrrComplete("design", "grok-late"), older),
-    mrrComplete("intent", "fable-run")
-  ];
-  const gate = evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews, ancestors: new Map([[head, 0], [middle, 1], [older, 2]]) });
-  assert.equal(gate.ready, false);
-  assert.match(gate.reasons.join(" "), /design NO_GO at eeeeeeeeeeee; rerun this seat after the fix: F1: Newer defect/);
+  const ancestors = new Map([[head, 0], [older, 1]]);
+  const entries = [review("design"), review("design", { brief: { head: older }, verdict: "NO_GO", findings: ["Old defect"] }), review("correctness"), review("intent")];
+  assert.equal(evaluateMrr({ target, entries, ancestors }).ready, true);
+});
+
+test("a NO_GO blocks until the seat reviews a newer head or the user accepts the finding", () => {
+  const entries = panel({ intent: { verdict: "NO_GO", findings: ["Edge case"] } });
+  const blocked = evaluateMrr({ target, entries });
+  assert.match(blocked.reasons.join(" "), /intent NO_GO on this head.*F1: Edge case/);
+  assert.throws(() => assertSeatOpen(entries, "intent", head), /already reviewed this head \(NO_GO\).*fr accept/);
+  assert.doesNotThrow(() => assertSeatOpen(entries, "intent", older));
+  const accepted = evaluateMrr({ target, entries: [...entries, accept("F1")] });
+  assert.equal(accepted.ready, true);
+  assert.match(accepted.notes.join(" "), /intent F1 accepted by user: Unlikely and fails safe/);
+});
+
+test("finding IDs number MRR findings and unresolved items across the branch", () => {
+  const ledger = findingLedger([review("correctness", { verdict: "NO_GO", findings: ["A"], unresolved: ["B"] }), review("design", { verdict: "NO_GO", findings: ["C"] })]);
+  assert.deepEqual(ledger.map((item) => `${item.id}:${item.category}:${item.text}`), ["F1:finding:A", "F2:unresolved:B", "F3:finding:C"]);
 });
 
 test("READY lists reviewers' open questions for the user", () => {
-  const reviews = [
-    mrrComplete("correctness", "sol-run", { questions: ["Should old reviews be discarded?"] }),
-    mrrComplete("design", "grok-run"),
-    mrrComplete("intent", "fable-run")
-  ];
-  const gate = evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews });
+  const gate = evaluateMrr({ target, entries: panel({ design: { questions: ["Should removal delete history?"] } }) });
   assert.equal(gate.ready, true);
-  assert.deepEqual(gate.notes, ["correctness asks the user: Should old reviews be discarded?"]);
-});
-
-test("a NO_GO on the exact head cannot be shopped away by another review of that head", () => {
-  const reviews = [
-    mrrComplete("correctness", "sol-run"),
-    mrrComplete("design", "grok-run", { verdict: "NO_GO", findings: ["Unsound boundary"] }),
-    mrrComplete("design", "grok-again"),
-    mrrComplete("intent", "fable-run")
-  ];
-  const gate = evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews });
-  assert.equal(gate.ready, false);
-  assert.match(gate.reasons.join(" "), /design NO_GO on this head; fix on a new head and rerun this seat, or record the user's acceptance/);
-  const scope = { target: mrrTarget, claim, claimRevision: 1 };
-  assert.throws(() => assertSeatOpen(reviews, { role: "design", ...scope }), /already reviewed this head \(NO_GO\); fix on a new head to rerun it, or record the user's acceptance/);
-  assert.throws(() => assertSeatOpen(reviews, { role: "correctness", ...scope }), /already reviewed this head \(GO\); fix on a new head to rerun it$/);
-  assert.doesNotThrow(() => assertSeatOpen([], { role: "correctness", ...scope }));
-});
-
-test("the user's acceptance clears a finding, and READY says so", () => {
-  const reviews = [
-    mrrComplete("correctness", "sol-run"),
-    mrrComplete("design", "grok-run", { verdict: "NO_GO", findings: ["Unlikely edge", "Real bug"] }),
-    mrrComplete("intent", "fable-run")
-  ];
-  const accept = (findingId) => ({ findingId, actor: "user", reason: "Fails safe; not worth a fix" });
-  const partial = evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews, dispositions: [accept("F1")] });
-  assert.equal(partial.ready, false);
-  assert.match(partial.reasons.join(" "), /F2: Real bug/);
-  assert.doesNotMatch(partial.reasons.join(" "), /F1/);
-  const ready = evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews, dispositions: [accept("F1"), accept("F2")] });
-  assert.equal(ready.ready, true);
-  assert.deepEqual(ready.notes, ["design F1 accepted by user: Fails safe; not worth a fix", "design F2 accepted by user: Fails safe; not worth a fix"]);
-});
-
-test("editing the config later does not reinterpret recorded reviews", () => {
-  const reviews = REVIEW_ROLES.map((role, i) => mrrComplete(role, `run-${i}`));
-  const snapshot = JSON.stringify(reviews);
-  assert.equal(evaluateGate({ kind: "mrr", target: mrrTarget, workstream, reviews }).ready, true);
-  assert.equal(JSON.stringify(reviews), snapshot, "reading evidence must not rewrite history");
-});
-
-test("reviews of an earlier claim do not count for a revised claim", () => {
-  const reviews = REVIEW_ROLES.map((role, i) => mrrComplete(role, `run-${i}`));
-  const revised = evaluateGate({ kind: "mrr", target: mrrTarget, workstream: { ...workstream, claim: "Revised claim", claimRevision: 2 }, reviews });
-  assert.equal(revised.ready, false);
-  assert.match(revised.reasons.join(" "), /missing correctness review/);
+  assert.match(gate.notes.join(" "), /design asks the user: Should removal delete history\?/);
 });
 
 test("bots gate rejects branch, base, and unsuccessful checks without draft ceremony", () => {
@@ -301,42 +138,6 @@ test("bots gate blocks an empty GitHub check rollup", () => {
     target: { head, branch: "feature" }
   });
   assert.deepEqual(missing, [NO_GITHUB_CHECKS_REASON]);
-});
-
-test("bots gate blocks duplicate PR ownership", () => {
-  const primary = { id: "primary", project: "sample", pullRequests: [7] };
-  const reasons = workstreamBotsReasons({ workstream: primary, workstreams: [primary, { id: "other", project: "sample", pullRequests: [7] }], pr: { number: 7 } });
-  assert.match(reasons.join(" "), /also claimed by workstream other/);
-});
-
-test("mrr reviewer task IDs are distinct", () => {
-  const duplicate = evaluateGate({
-    kind: "mrr", target: mrrTarget, workstream,
-    reviews: [mrrComplete("correctness", "same"), mrrComplete("design", "same"), mrrComplete("intent", "fable-run")]
-  });
-  assert.match(duplicate.reasons.join(" "), /distinct reviewer task IDs/);
-});
-
-test("latestClaimReviews keeps the latest seat on the claim even when HEAD moved", () => {
-  const stale = { ...mrrComplete("design", "grok-old"), head: "d".repeat(40) };
-  const latest = latestClaimReviews([
-    stale,
-    mrrComplete("design", "grok-new", { verdict: "NO_GO", findings: ["Later defect"] }),
-    crrComplete("crr-1")
-  ], workstream);
-  assert.equal(latest["design"].reviewerTaskId, "grok-new");
-  assert.equal(latest.crr.reviewerTaskId, "crr-1");
-  assert.equal(latest["correctness"], null);
-});
-
-test("a verdict must match its findings; questions are recorded and reconciliations are not", () => {
-  const d = mrrDelegation("correctness");
-  assert.throws(() => validateReview(mrrEnvelope(d, "sol-empty", { verdict: "NO_GO" }), d), /NO_GO requires at least one finding or unresolved item/);
-  assert.throws(() => validateReview(mrrEnvelope(d, "sol-go", { findings: ["Bug"] }), d), /GO cannot carry findings/);
-  const recorded = validateReview({ ...mrrEnvelope(d, "sol-q", { questions: ["Should old reviews be discarded?"] }), reconciled: [{ findingId: "F1", disposition: "resolved", rationale: "x" }] }, d);
-  assert.deepEqual(recorded.questions, ["Should old reviews be discarded?"]);
-  assert.equal("reconciled" in recorded, false);
-  assert.throws(() => validateReview(mrrEnvelope(d, "sol-bad-q", { questions: [""] }), d), /questions must be a nonblank string array/);
 });
 
 test("bots gate blocks unresolved review threads from bots and humans", () => {

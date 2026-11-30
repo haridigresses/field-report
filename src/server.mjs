@@ -1,15 +1,12 @@
 import http from "node:http";
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { collect } from "./collect.mjs";
 import { createStore, PLAN_SERVICES, TODO_SERVICES } from "./store.mjs";
-import { access } from "node:fs/promises";
-import { LAUNCHERS, normalizeId, readRawConfig, REVIEW_ROLES, saveSeatConfig, SEAT_PURPOSES } from "./seats.mjs";
-import { cursorModelIds, defaultProbe } from "./doctor.mjs";
+import { PLACEHOLDERS, readRawConfig, REVIEW_ROLES, saveConfig, SEAT_PURPOSES } from "./seats.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const PAGES = { "/": ["index.html", "text/html"], "/index.html": ["index.html", "text/html"], "/settings": ["settings.html", "text/html"], "/app.js": ["app.js", "text/javascript"], "/settings.js": ["settings.js", "text/javascript"], "/styles.css": ["styles.css", "text/css"] };
+const PAGES = { "/settings": ["settings.html", "text/html"], "/settings.js": ["settings.js", "text/javascript"], "/styles.css": ["styles.css", "text/css"] };
 const MAX_BODY = 64 * 1024;
 
 function send(res, status, body, type) { res.writeHead(status, { "content-type": `${type}; charset=utf-8`, "cache-control": "no-store" }); res.end(body); }
@@ -39,51 +36,19 @@ function body(req) {
 }
 
 async function projectList(store) {
-  const [projects, streams] = await Promise.all([store.projects(), store.workstreams()]);
-  return Promise.all(projects.map(async (project) => ({
-    ...project,
-    repoExists: await access(project.repoPath).then(() => true, () => false),
-    workstreams: streams.filter((stream) => stream.project === project.id).length
-  })));
+  return Promise.all((await store.projects()).map(async (project) => ({ ...project, repoExists: await access(project.repoPath).then(() => true, () => false) })));
 }
 
-// Suggestions only: the page offers them, and any typed id still works.
-// Cursor lists the account's models; codex and claude cannot, so their
-// suggestions come from the config and the shipped example.
-export async function modelSuggestions({ probe = defaultProbe(), configs = [] } = {}) {
-  const byLaunch = Object.fromEntries(LAUNCHERS.map((launch) => [launch, new Map()]));
-  for (const raw of configs) {
-    for (const seat of Object.values(raw?.seats || {})) {
-      for (const model of seat?.models || []) {
-        if (byLaunch[model.launch] && typeof model.id === "string" && model.id) byLaunch[model.launch].set(`${model.id} ${model.cliModel || ""}`, { id: model.id, cliModel: model.cliModel || null });
-      }
-    }
-  }
-  let cursorError = null;
-  const listed = await probe.run("cursor-agent", ["--list-models"]);
-  if (listed.code === 0) {
-    for (const cliModel of cursorModelIds(listed.stdout)) {
-      const id = normalizeId(cliModel);
-      if (id) byLaunch.cursor.set(`${id} ${cliModel}`, { id, cliModel: cliModel === id ? null : cliModel });
-    }
-  } else cursorError = listed.code === "ENOENT" ? "cursor-agent is not installed" : "cursor-agent --list-models failed; sign in with cursor-agent login";
-  return { byLaunch: Object.fromEntries(Object.entries(byLaunch).map(([launch, models]) => [launch, [...models.values()]])), cursorError };
-}
-
-export function createServer({ port, store = createStore(), probe = defaultProbe() }) {
+export function createServer({ port, store = createStore() }) {
   return http.createServer(async (req, res) => {
     const pathname = new URL(req.url, "http://127.0.0.1").pathname;
     // A DNS-rebound name reaches this server too; only our own host may call the API.
     if (pathname.startsWith("/api/") && !hostsFor(port).includes(req.headers.host)) return json(res, 403, { error: "Unknown host" });
-    if (req.method === "POST" && pathname === "/api/refresh") {
-      try { return json(res, 200, await collect()); }
-      catch (error) { return json(res, 500, { error: error.message }); }
-    }
     if (req.method === "POST" && pathname === "/api/config") {
       if (!fromThisPage(req, port)) return json(res, 403, { error: "Config can only be saved from the Field Report settings page" });
       let raw;
       try { raw = JSON.parse(await body(req)); } catch (error) { return json(res, 400, { error: error.message }); }
-      try { await saveSeatConfig(raw); return json(res, 200, await readRawConfig()); }
+      try { await saveConfig(raw); return json(res, 200, await readRawConfig()); }
       catch (error) { return json(res, 400, { error: error.message }); }
     }
     if (req.method === "POST" && (pathname === "/api/projects/update" || pathname === "/api/projects/remove")) {
@@ -91,7 +56,7 @@ export function createServer({ port, store = createStore(), probe = defaultProbe
       let input;
       try { input = JSON.parse(await body(req)); } catch (error) { return json(res, 400, { error: error.message }); }
       try {
-        if (pathname === "/api/projects/remove") await store.removeProject(input.id, { withWorkstreams: input.withWorkstreams === true, expectedWorkstreams: Number.isInteger(input.expectedWorkstreams) ? input.expectedWorkstreams : null });
+        if (pathname === "/api/projects/remove") await store.removeProject(input.id);
         else await store.updateProject(input.id, { label: input.label, githubRepo: input.githubRepo, baseBranch: input.baseBranch, todos: input.todos, plans: input.plans });
         return json(res, 200, { projects: await projectList(store), todoServices: TODO_SERVICES, planServices: PLAN_SERVICES });
       } catch (error) { return json(res, 400, { error: error.message }); }
@@ -101,21 +66,12 @@ export function createServer({ port, store = createStore(), probe = defaultProbe
       try { return json(res, 200, { projects: await projectList(store), todoServices: TODO_SERVICES, planServices: PLAN_SERVICES }); }
       catch (error) { return json(res, 500, { error: error.message }); }
     }
-    if (pathname === "/api/models") {
-      try {
-        const current = await readRawConfig();
-        const example = JSON.parse(await readFile(path.join(root, "config", "config.example.json"), "utf8"));
-        return json(res, 200, await modelSuggestions({ probe, configs: [current.raw, example] }));
-      } catch (error) { return json(res, 500, { error: error.message }); }
-    }
     if (pathname === "/api/config") {
-      try { return json(res, 200, { ...(await readRawConfig()), roles: REVIEW_ROLES, purposes: SEAT_PURPOSES, launchers: LAUNCHERS }); }
+      try { return json(res, 200, { ...(await readRawConfig()), roles: REVIEW_ROLES, purposes: SEAT_PURPOSES, placeholders: PLACEHOLDERS }); }
       catch (error) { return json(res, 500, { error: error.message }); }
     }
-    if (pathname === "/api/state") {
-      try { return send(res, 200, await readFile(path.join(store.root, "projection.json")), "application/json"); }
-      catch { return json(res, 200, await collect()); }
-    }
+    // The settings page is the only page; a read-only view comes later.
+    if (pathname === "/") { res.writeHead(302, { location: "/settings" }); return res.end(); }
     const page = PAGES[pathname];
     if (!page) return send(res, 404, "Not found", "text/plain");
     try { return send(res, 200, await readFile(path.join(root, "public", page[0])), page[1]); }
@@ -130,10 +86,7 @@ export function startServer(port = Number(process.env.PORT || 4177)) {
     process.exitCode = 1;
   });
   server.listen(port, "127.0.0.1", () => {
-    console.log(`Field Report: http://127.0.0.1:${port} (settings: http://127.0.0.1:${port}/settings)`);
-    collect().catch(() => {});
+    console.log(`Field Report settings: http://127.0.0.1:${port}/settings`);
   });
   return server;
 }
-
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) startServer();

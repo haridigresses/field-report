@@ -1,36 +1,82 @@
 ---
 name: field-report
-description: Operate the Field Report control loop for delivery-unit binding, CRR before commits you intend to keep, three-seat MRR before CI, a one-line next action, and a session title.
+description: Get the current branch reviewed before a pull request and record the reviews with fr. Covers CRR before commits, three-seat MRR before a PR, TRR and BRR on request, weighing findings, product questions, and bots and CI. Use when a session says Field Report is active, or the developer mentions Field Report, CRR, MRR, TRR or BRR.
 ---
 
 # Field Report
 
-Field Report binds a delivery unit and records review evidence. It does not launch reviewers, open pull requests, or merge.
+Field Report records that the work on the current branch was reviewed. `fr` writes review briefs, prints the command that launches each reviewer, records what the reviewers return, and says READY or BLOCKED with the reasons. You run the reviewers. READY and BLOCKED are information for you and the developer; they don't stop anything.
 
-1. Coordinators and workstream owners: run `fr identity --role coordinator|owner` and use its key as this session's title where the host lets you set one (or its fallback if another open session has that title); it is a label only. Do not ask the user to name you. Reviewers must not load MCP servers and take no title.
-2. Start with `fr context [workstream-id]`. If it says no Field Report project matches this checkout, this repository does not use Field Report: skip these steps, and do not register it with `fr project add` unless the user asks. If the branch is unregistered, follow the printed `fr create` or `fr update` self-binding command.
-3. Read `fr workflow <role>` completely before role work. If policy changed during a long-running task, reread it. File todos where `fr context` prints on its `Todos:` line: GitHub issues in the project's repo by default, or the Linear, Notion, or Ref location the user set. Todos are visible to the team; file only real follow-ups, and never from a reviewer. Read this repository's `merge-ready-review.md` for merge quality. Do not make product or design decisions without asking the user. Product and domain questions go to the user, especially when they would shape data modeling or a one-way decision; do not infer them from schema or code. Catch overengineering. If still stuck on a technical call, consult one seated model (`fr seats`) once; that is not review evidence.
-4. Before you run `git commit` on a commit you intend to keep, stop and run CRR: `fr review brief <id> --kind crr --role crr`, launch 1–2 fresh subagents, local models first, repair owner-facing findings, then `fr gate crr`. A green checkout hook is not CRR. WIP or amend commits are owner judgment. Do not wrap `git commit`, and do not put this panel in the hook.
-5. Keep a one-line next action with `fr update <id> --next "<text>"`. Update it when you stop or the next step changes. It is a sticky note, not a todo ledger; the project's todo service holds the todos. Print it from `fr context`.
-6. Before opening a PR: commission MRR — `correctness`, `design`, `intent`. Fetch origin first so local `origin/<base>` is current. The user's config file chooses the models: run `fr seats` to see each seat's valid models (the first is the default). Each brief prints the model and the exact launch in `execution`. Only a model listed for the seat can fill it; to use another, the user adds it to the config. Each seat is decided by its review of the commit nearest HEAD (HEAD or an ancestor); READY means every seat's deciding review is a GO, or a NO_GO whose findings the user accepted (`fr review accept`). Earlier GOs carry forward and the gate prints what each seat has not seen. After a fix, rerun only the seat that said NO_GO. A seat reviews each exact head once. Reviewers return unsettled product choices as questions; record the user's answers with `fr decide`. The full rules live in `fr workflow`. Weigh findings by likelihood and blast radius: fix real ones on a new head and rerun that seat; bring unlikely, fail-safe ones to the user to accept instead of building machinery. Record an acceptance only when the user explicitly accepted that finding. Repair or resume a started hang. Do not record provider failure. The owner task cannot review; a fresh subagent of the builder's model can. After the PR is open, use CRR through feature work and bot cycles. Do not commission MRR because HEAD moved. When the user asks for final MRR, run the panel on the current HEAD. You may argue that the delta is not substantive enough (size is a proxy for sensitivity). When the user asks for TRR, or agrees after you suggest it on a long or complex PR (10+ commits or thousands of lines are examples; size is a proxy), launch three fresh agents on each seat's default model from `fr seats` with the workflow TRR prompt. Present the writeups separately, including each agent's stay-on-this-branch vs rebuild call. Do not record them, and do not auto-run from a threshold. Do not commission MRR because of TRR. If they also asked for final MRR, run both in parallel.
-7. Reviews never require permission. Launch the brief. If Auto-review blocks a review CLI, retry it; that is not a user question. Add review CLIs to Cursor Settings → Agents → Approvals & Execution.
-8. Obtain immutable briefs with `fr review brief`. Inspect with `inspection.command`. Bind, then `fr review record`. Record the original reviewer output file directly, optionally with `--delegation <original-id>` when routing fields are omitted. FR fills omitted identity from that brief and binding; conflicting model, target, or delegation identity is rejected. A supplied provider field is ignored and does not fail the review. Never edit a reviewer verdict, findings, limitations, completion claim, or provenance to make recording succeed. Resume the same reviewer on the same delegation for substantive or ambiguous corrections; do not mint replacement delegations for an existing result.
-9. The hook only requires `fr gate checkout`. Do not auto-open a PR. After `fr gate open` is READY, you may open one or leave that to the user. After bots/CI, `fr gate bots` is merge-readiness evidence, not merge permission.
-10. Borderline flake vs real CI failure: consult one seated model (`fr seats`) once. Not a hard gate. Bot comments are not an MRR panel, but each one gets handled: whenever a review bot posts, fix each comment or reply why not, and resolve its thread. A thread with any comment from a person, including a reply in a bot's thread, is theirs to resolve: fix it or reply, then leave it for them. After opening a PR, wait for its review bots before calling it done. Some bots review every push; others review only on open or on request (Codex: comment `@codex review`). `fr gate bots` blocks on unresolved review threads.
-11. Persist only material review state in Field Report.
+Everything is keyed to the repository and the current branch. Worktrees of a registered repository share its project. If `fr status` says no project matches this checkout, the repository doesn't use Field Report; leave it alone unless the developer asks you to register it with `fr project add`.
 
-Reviews never require permission. Launch each seat's default model, then the next model `fr seats` lists for that seat if the default cannot start. Only listed models count; to use another, the user adds it to the config. Switch models only before a review of that seat is recorded on this head. Repair or resume a started hang or malformed envelope; do not swap because of it. Prefer a native same-type path when the invoking agent is that provider (a Codex host launching an OpenAI model, a Claude host launching an Anthropic model). Use the known CLI, or another documented path, for third-party agents. Cloud Agents are third-party.
+## The reviews
 
-- CRR / local: a fresh native subagent of a local model, no MCP.
-- Seats: run the brief's `execution.launch`. The config file sets each model's launcher (`codex`, `claude`, or `cursor`; `--route native` runs a seat as a native subagent) and, for Cursor, its Cursor model id. A new model is a config edit, never a code change.
-- `codex` launcher: `codex exec -m MODEL -s read-only --ignore-user-config --json --color never -o <output> -C <repo> - < <prompt>`
-- `cursor` launcher: from `<repo>`, `fr-cursor-review --model CURSOR_MODEL --print --output-format stream-json --sandbox enabled --trust < <prompt>`. The brief goes on stdin, which avoids argument-length limits (cursor-agent 2026.11.19 died on long prompt arguments). Do not pass `--force`. Record the stream's final `type=result` object. The wrapper points HOME at a temp dir with empty user-level MCP, the two Cursor settings/state files, and (on macOS) a link to the existing login keychain; it does not suppress repository-scoped Cursor MCP. Reviewers remain instructed not to use MCP.
-- `claude` launcher: from `<repo>`, after `test "$(git rev-parse HEAD)"` matches the brief head and `git status --porcelain` is empty, `claude --print --permission-mode dontAsk --allowedTools "Read,Grep,Glob,Bash(git diff --no-ext-diff --no-textconv BASE_SHA HEAD_SHA --)" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --output-format json --no-session-persistence --model MODEL "$(< <prompt>)"`.
+**CRR (commit-ready review)**, before a commit you intend to keep. Stage the change and run `fr crr`. Any model works; a fast or local one is fine. Each brief records one review, so for a second reviewer run `fr crr` again with a different `--model` (running it again with the same model hands back the same open brief). Record each result with `fr crr --record <output>` before you `git commit`: the brief belongs to the staged tree on the current HEAD, and the commit moves HEAD. If you fix findings, restage and brief the new tree. Then commit. WIP commits and amends are your call. CRR shows up in `fr status` and never affects `fr gate open`.
 
-Before implementing or recommending a behavior-changing fix, describe one concrete scenario: what happens today, what should happen afterward, and what user instruction or previously approved product rule establishes that outcome. Existing code, tests, schema, agent-written documentation, and reviewer agreement establish behavior, not user intent. If the proposed outcome requires an unsettled product choice, explain it in plain English, recommend an option, and ask before implementing that part or declaring it ready. Continue independent work. Reuse prior explicit decisions without asking again. Reviewers must flag unsupported product assumptions even when the implementation is correct.
+**MRR (merge-ready review)**, before a pull request is opened. Fetch `origin` so `origin/<base>` is current, then run `fr mrr`. It briefs three seats:
 
-Do not invent product decisions. Unanswered product questions block READY until the user decides; parking them in the summary is allowed only when they are genuinely separable. Schema, migrations, and candidate-authored docs are not product contracts. Use ordinary `claude`, never `claude-aws`.
+- **correctness**: bugs, security, data integrity, error paths, tests;
+- **design**: whether each piece is needed and is the simplest mechanism;
+- **intent**: whether the change does what was asked, and only that.
 
-Cursor Cloud Agents reach the host `codex` and `claude` CLIs on the user's machine only when this session's tool calls execute on a My Machines worker for that checkout. Field Report does not probe host accessibility or start workers. Start a worker for this checkout only with Cursor's CLI (`agent worker start --name local --worker-dir <this-repo>`). Write the brief to a prompt file and run the exact command from `fr machines invoke codex|claude` (it defaults to the first seated model for that launcher; pass `--model` for another). If that command fails, report the failure; do not substitute Cursor-hosted models.
+The intent brief carries the commit messages and the developer's decisions. Add `--notes "<what this change is for>"` when the commits don't say it, and `--brr <plan path>` when the work comes from a BRR plan. Record each seat's result, then check `fr gate open`.
 
-The installer links this one canonical skill source into `~/.codex/skills`, `~/.claude/skills`, and `~/.cursor/skills`; do not maintain host-specific copies.
+How the gate reads the seats:
+
+- A seat reviews each exact HEAD once. A second look at the same code is not a way to turn a NO_GO into a GO.
+- A seat's GO on HEAD or an earlier commit of this branch carries forward. The READY line names the seats that have not seen HEAD. Before a pull request is open, rerun those seats so every seat has reviewed HEAD before you open it. Once the pull request is open, carried GOs are fine.
+- A NO_GO blocks until that seat reviews a newer HEAD (`fr mrr --seat <seat>` after the fix; its brief lists its own open findings to verify) or until the developer accepts the finding.
+- Reviewer questions are printed with the gate and don't block it. A question that genuinely needs the developer still matters: until they answer it, don't treat the branch as ready or open a pull request.
+
+After the first full panel, keep using CRR through feature work and bot fixes. HEAD moving is not a reason to rerun MRR. Run the panel again when the developer asks for a final MRR. If the change since the last panel looks too small to matter, say so and let the developer decide; diff size is a rough proxy for risk, not the test.
+
+**TRR (tabula rasa review)** is an unrecorded second opinion on whether the shape is right. Run it when the developer asks, or suggest it on a long or complex branch (ten or more commits, or thousands of lines, as rough signs) and wait for a yes. Launch three fresh agents, one on each seat's default model from `fr seats`, using each model's launch command with a prompt file holding this text followed by the diff itself (`git diff --no-ext-diff --no-textconv <base> <head> --` appended to the file), so the reviewers never need to run git. Give them nothing else: not the conversation, not the MRR findings, not the history of the branch.
+
+```
+Independently assess the exact diff below as if you had never seen the branch, the author's conversation, or prior reviews. You don't need to run git; read any file in the checkout for context.
+Do not review correctness, tests, or security except where they exist only to support unjustified machinery.
+1. Is any of this overengineering, or variance in product assumptions the developer did not specify or request?
+2. Is this the simplest possible shape of implementation?
+3. If you came into this in a vacuum, what would you slash / simplify / streamline, where the juice is not worth the squeeze, or a product decision is unnecessary and adds cruft or layers of logic that are not justified?
+4. For that simpler shape: stay on this branch, or rebuild? Say which, and why. Stay on this branch only if the current commits can be edited into that shape. Call for a rebuild if the accumulated mechanism should be discarded and started over.
+Separate blockers-to-slash from optional taste. Do not invent product decisions.
+```
+
+Present the three writeups under their own heading, each with its stay-or-rebuild call. Cuts the developer accepts become new commits with CRR as usual. A TRR doesn't call for an MRR; if the developer asked for both, run them side by side.
+
+**BRR (build-ready review)** is for work that spans several pull requests. Follow the `brr` skill.
+
+## Launching a reviewer
+
+Each brief prints a prompt file, an output path, and, for a configured model, a launch command. The prompt carries the diff itself, so reviewers don't need git; only a diff over about 300 KB is left out, in which case `fr` says so and the prompt gives the `git diff` command instead. Run that command as printed. Or hand the prompt file to a fresh subagent of your own host with no MCP servers and none of this conversation. For CRR any model will do. For MRR a subagent fills the seat only if it runs a model listed for that seat (`fr seats`); otherwise use the launch command. Record the reviewer's raw output with `fr crr --record <file>` or `fr mrr --record <file>`, adding `--model <id>` when the model that ran isn't the one the brief named; Field Report records the model that ran and refuses an MRR model the seat doesn't list. Pass `--brief <id>` when several briefs are open; Field Report otherwise finds the open brief for this branch and HEAD.
+
+If a seat's default model can't start, brief the next model that `fr seats` lists for that seat with `fr mrr --seat <seat> --model <id>`. Only listed models fill a seat; adding one is the developer's config edit (`fr ui`, or the config file). Once a reviewer has returned a result, record that result rather than trying another model. If a run hangs or returns something the recorder can't read, retry or resume that same reviewer.
+
+Record the output as the reviewer wrote it. If it is malformed, ask the same reviewer to fix the format; editing a verdict or finding yourself would make the record meaningless.
+
+Reviews don't need the developer's permission. If a host's auto-approval blocks a review command, retry it or ask the developer to allow it.
+
+## Weighing findings
+
+Weigh each finding by how likely it is to happen and how much it would hurt if it did. Fix the real ones on a new commit and rerun that seat. An unlikely edge that fails safely usually doesn't deserve new machinery: bring it to the developer, say when it would actually occur and what it would cost, and let them decide. When the developer accepts it, record that with `fr accept --finding <F-id> --reason "<why>" --actor <who>`, naming the person who accepted.
+
+Ask whether each piece of the change should exist before polishing it. A finding whose fix would add a new mechanism is often better answered by removing something, or by asking the developer whether the mechanism is wanted at all.
+
+## Questions that belong to the developer
+
+Product behavior, domain facts, scope, data that people depend on, and one-way decisions belong to the developer. Code, schema and earlier agent-written docs show what was built, not what the developer wants. When a fix would change behavior, describe the concrete case first: what happens today, what would happen after, and which instruction from the developer says so. If nothing does, ask, with a recommended answer, and carry on with independent work meanwhile.
+
+Record each answer with `fr decide "<the decision>"`. Later briefs on this branch include it as a decision you recorded; reviewers still check it against the change, and it never takes any part of the diff out of review. Decisions stay with the branch name, so start new work on a new branch name. When a reviewer returns a question, take it to the developer rather than answering it yourself.
+
+## Pull requests, bots and CI
+
+Opening and merging pull requests are the developer's call, and merging happens only when they ask. Don't open a pull request until `fr gate open` is READY. If the developer asks for one before that, run MRR first or tell them it hasn't run; skip it only if they say so.
+
+Once a pull request is open, give its review bots time to post; some review every push, others only on open or on request. `fr gate bots` lists failing or missing CI checks and unresolved review threads. For each bot comment, fix it or reply with why not, then resolve the thread. A thread with a comment from a person is theirs to resolve: fix or reply, and leave it open for them. An empty check list means CI hasn't been seen, not that it passed. Before calling a failure a flake, read the failing job's log. If it is still borderline, one seated model's opinion is a reasonable tiebreaker.
+
+## Housekeeping
+
+- `fr status`: CRR, MRR and decisions for this branch.
+- `fr seats`: which models fill each seat. `fr ui`: the settings page for models and projects.
+- `fr project list`: each project's base branch, and where its todos and plans live. File follow-ups there; the todo list is visible to the team, so keep it to real ones.
+- `fr doctor`: checks the install, the config and each launch command.

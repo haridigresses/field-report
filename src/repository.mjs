@@ -8,44 +8,73 @@ async function run(command, args, cwd, timeout = 30_000) {
   catch (error) { throw new Error(error.stderr?.trim() || error.message); }
 }
 
+// The shared git dir: every worktree of one repository has the same one.
+export async function gitCommonDir(cwd) {
+  try { return await run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd, 10_000); }
+  catch { return null; }
+}
+
+// The registered project whose repository contains cwd, or null.
+export async function projectFor(projects, cwd) {
+  const current = await gitCommonDir(cwd);
+  if (!current) return null;
+  for (const project of projects) if (await gitCommonDir(project.repoPath) === current) return project;
+  return null;
+}
+
 export async function checkout(cwd = process.cwd()) {
-  const [root, commonDir, branch, head, status] = await Promise.all([
+  const [root, branch, head, status] = await Promise.all([
     run("git", ["rev-parse", "--show-toplevel"], cwd),
-    run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd),
     run("git", ["branch", "--show-current"], cwd),
     run("git", ["rev-parse", "HEAD"], cwd),
     run("git", ["status", "--porcelain"], cwd)
   ]);
-  return { root, commonDir, branch: branch || "HEAD", head, dirty: Boolean(status) };
+  if (!branch) throw new Error("Field Report works on a branch; this checkout has a detached HEAD");
+  return { root, branch, head, dirty: Boolean(status) };
 }
 
-async function assertProjectCheckout(project, workstream, state) {
-  const configuredCommonDir = await run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], project.repoPath);
-  if (state.commonDir !== configuredCommonDir) throw new Error(`Checkout ${state.root} does not belong to project repository ${project.repoPath}`);
-  if (workstream.branch && state.branch !== workstream.branch) throw new Error(`Checkout branch ${state.branch} does not match workstream branch ${workstream.branch}`);
+// The tree git would commit now.
+export async function stagedTree(cwd = process.cwd()) {
+  return run("git", ["write-tree"], (await checkout(cwd)).root);
 }
 
-export async function crrTarget(project, workstream, cwd = process.cwd()) {
+// CRR reviews the staged tree against HEAD.
+export async function crrTarget(cwd = process.cwd()) {
   const state = await checkout(cwd);
-  await assertProjectCheckout(project, workstream, state);
+  const diff = await run("git", ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--stat"], state.root);
+  if (!diff) throw new Error("CRR needs a staged diff; git add the changes first");
   const tree = await run("git", ["write-tree"], state.root);
-  const diff = await run("git", ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--find-renames", "--stat"], state.root);
-  if (!diff) throw new Error("CRR requires a non-empty staged diff");
-  return { kind: "crr", head: state.head, baseHead: state.head, tree, branch: state.branch, repoRoot: state.root };
+  return { kind: "crr", branch: state.branch, head: state.head, baseHead: state.head, tree, repoRoot: state.root };
 }
 
-export async function mrrTarget(project, workstream, cwd = process.cwd()) {
+export async function mergeBase(project, head, repoRoot) {
+  const base = `refs/remotes/origin/${project.baseBranch}`;
+  if (!(await exec("git", ["rev-parse", "--verify", "--quiet", base], { cwd: repoRoot }).then(() => true, () => false))) {
+    throw new Error(`MRR needs origin/${project.baseBranch} to compare against: add an origin remote and run git fetch`);
+  }
+  return run("git", ["merge-base", base, head], repoRoot);
+}
+
+// MRR reviews HEAD against its merge base with origin/<base>.
+export async function mrrTarget(project, cwd = process.cwd()) {
   const state = await checkout(cwd);
-  await assertProjectCheckout(project, workstream, state);
-  const base = `refs/remotes/origin/${project.baseBranch || "main"}`;
-  const baseHead = await run("git", ["merge-base", base, state.head], state.root);
-  if (baseHead === state.head) throw new Error(`MRR requires a non-empty branch diff from origin/${project.baseBranch || "main"}`);
-  return { kind: "mrr", head: state.head, baseHead, branch: state.branch, repoRoot: state.root };
+  const baseHead = await mergeBase(project, state.head, state.root);
+  if (baseHead === state.head) throw new Error(`MRR needs commits on ${state.branch} beyond origin/${project.baseBranch}`);
+  return { kind: "mrr", branch: state.branch, head: state.head, baseHead, repoRoot: state.root };
+}
+
+export function inspectCommand(target) {
+  return `git diff --no-ext-diff --no-textconv ${target.baseHead} ${target.tree || target.head} --`;
+}
+
+// The exact change under review, as text for the brief.
+export async function diffText(target) {
+  try { return (await exec("git", ["diff", "--no-ext-diff", "--no-textconv", "--find-renames", target.baseHead, target.tree || target.head, "--"], { cwd: target.repoRoot, timeout: 60_000, maxBuffer: 256 * 1024 * 1024 })).stdout; }
+  catch (error) { throw new Error(error.stderr?.trim() || error.message); }
 }
 
 export async function diffInventory(target) {
-  const range = target.kind === "crr" ? [target.baseHead, target.tree] : [target.baseHead, target.head];
-  const output = await run("git", ["diff", "--numstat", "--no-ext-diff", "--no-textconv", "--find-renames", ...range, "--"], target.repoRoot);
+  const output = await run("git", ["diff", "--numstat", "--no-ext-diff", "--no-textconv", "--find-renames", target.baseHead, target.tree || target.head, "--"], target.repoRoot);
   let additions = 0;
   let deletions = 0;
   const files = [];
@@ -58,10 +87,23 @@ export async function diffInventory(target) {
   return { files, additions, deletions };
 }
 
-export async function pullRequest(project, workstream, cwd = process.cwd()) {
-  const selector = workstream.pullRequests.at(-1) || workstream.branch;
-  if (!selector) throw new Error("Workstream has no linked pull request or branch");
-  const args = ["pr", "view", String(selector), "--json", "number,state,isDraft,headRefName,headRefOid,baseRefName,statusCheckRollup"];
+export async function commitMessages(target) {
+  return run("git", ["log", "--reverse", "--format=- %h %s%n%w(0,2,2)%b", `${target.baseHead}..${target.head}`], target.repoRoot);
+}
+
+// Commits in baseHead..head (HEAD itself included), mapped to how far behind
+// HEAD each is. A seat's review of one of them carries forward. Bounding the
+// walk by the merge base keeps a reused branch name from inheriting reviews
+// of work that was already merged.
+export async function ancestorHeads(repoRoot, head, baseHead) {
+  const commits = (await run("git", ["rev-list", "--topo-order", `${baseHead}..${head}`], repoRoot)).split("\n").filter(Boolean);
+  const result = new Map(commits.map((sha, index) => [sha, index]));
+  result.set(head, 0);
+  return result;
+}
+
+export async function pullRequest(project, branch, cwd = process.cwd()) {
+  const args = ["pr", "view", branch, "--json", "number,state,isDraft,headRefName,headRefOid,baseRefName,statusCheckRollup"];
   if (project.githubRepo) args.push("--repo", project.githubRepo);
   const pr = JSON.parse(await run("gh", args, cwd));
   return { ...pr, reviewThreads: await reviewThreads(project, pr.number, cwd) };
@@ -71,7 +113,7 @@ const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!){reposito
 
 // Review threads (bots and humans), which gh pr view does not expose.
 export async function reviewThreads(project, number, cwd = process.cwd()) {
-  const slug = project.githubRepo || (await run("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], cwd)).trim();
+  const slug = project.githubRepo || await run("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], cwd);
   const [owner, name] = slug.split("/");
   const data = JSON.parse(await run("gh", ["api", "graphql", "-f", `query=${THREADS_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `number=${number}`], cwd));
   const threads = data.data.repository.pullRequest.reviewThreads;
@@ -80,18 +122,4 @@ export async function reviewThreads(project, number, cwd = process.cwd()) {
     const first = thread.comments.nodes[0] || {};
     return { resolved: thread.isResolved, path: thread.path, line: thread.line ?? thread.originalLine ?? null, author: first.author?.login || "unknown", body: first.body || "" };
   });
-}
-
-// Recorded heads that are ancestors of (or equal to) head, mapped to how many
-// commits behind head they are. A seat's review of an earlier commit carries
-// forward; the nearest reviewed commit decides the seat.
-export async function ancestorHeads(repoRoot, heads, head) {
-  const result = new Map([[head, 0]]);
-  await Promise.all([...new Set(heads)].filter((item) => item && item !== head).map(async (item) => {
-    try {
-      await exec("git", ["merge-base", "--is-ancestor", item, head], { cwd: repoRoot, timeout: 10_000 });
-      result.set(item, Number(await run("git", ["rev-list", "--count", `${item}..${head}`], repoRoot)));
-    } catch {}
-  }));
-  return result;
 }

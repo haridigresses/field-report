@@ -1,4 +1,4 @@
 interface:
   display_name: "Field Report"
-  short_description: "Maintain durable workstream state with fr"
-  default_prompt: "Use Field Report to track or reconcile this workstream."
+  short_description: "Get this branch reviewed and record it with fr"
+  default_prompt: "Use Field Report to review this branch before a pull request."

@@ -1,4 +1,4 @@
-import "./support/seats.mjs";
+import "./seats-config.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
@@ -6,119 +6,69 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
-import { EXAMPLE_SEATS } from "./support/seats.mjs";
-import { evaluateGate, seatingFor, validateReview } from "../src/policy.mjs";
-import { parseSeatConfig, seatConfig, seatFor, useSeatConfig } from "../src/seats.mjs";
-import { createStore } from "../src/store.mjs";
+import { EXAMPLE_SEATS } from "./seats-config.mjs";
+import { launchCommand, loadConfig, parseConfig, useConfig } from "../src/seats.mjs";
 
 const exec = promisify(execFile);
-const cli = path.resolve("bin/fr.mjs");
 const example = JSON.parse(await readFile(EXAMPLE_SEATS, "utf8"));
 const clone = () => structuredClone(example);
-const neon = { models: [{ id: "gemini-4-neon", launch: "cursor", cliModel: "gemini-4-neon-high" }] };
-const withNeon = () => ({ ...clone(), seats: { ...clone().seats, "design": neon } });
 
-test("the example config seats the three-lab default panel", () => {
-  const config = parseSeatConfig(example);
-  assert.deepEqual(Object.fromEntries(Object.entries(config.seats).map(([role, seat]) => [role, seat.models.map((model) => model.id)])), {
-    "correctness": ["gpt-6-astra", "gpt-5.6-sol"],
-    "design": ["grok-4.6"],
-    "intent": ["claude-opus-5-5", "claude-fable-5-1", "claude-fable-5"]
+test("the example config seats a three-lab panel and ships read-only launch commands", () => {
+  const config = parseConfig(example);
+  assert.deepEqual(config.seats, {
+    correctness: ["gpt-6-astra", "gpt-5.6-sol"],
+    design: ["grok-4.6"],
+    intent: ["claude-opus-5-5", "claude-fable-5-1", "claude-fable-5"]
   });
+  const commands = Object.values(config.models).map((model) => model.launch).join("\n");
+  for (const cli of [/codex exec .*-s read-only --ignore-user-config/, /fr-cursor-review --model cursor-grok-4\.6-high --print --output-format text --sandbox disabled/, /claude --print .*--strict-mcp-config --mcp-config '\{"mcpServers":\{\}\}'/, /agy --disable-slash-commands .*"allow": \["command\(\{diff\}\)", .*"deny": \["write_file\(\*\)", "edit_file\(\*\)", "mcp\(\*\)"\]/]) assert.match(commands, cli);
+  // Plain-text output: recording finds the JSON object, so no CLI needs its own unwrapper.
+  assert.match(config.models["gemini-4-neon"].launch, /--add-dir "\$\(dirname \{prompt\}\)" .*-p "Read the review brief at \{prompt\} in full/, "agy reads the brief by path, not as an argument");
+  assert.doesNotMatch(commands, /command\(git |command\(rg|\$\(cat|claude-aws|--json|--output-format (json|stream-json)|devin/);
 });
 
-test("config file rejects malformed seats", () => {
-  const broken = (edit) => { const raw = clone(); edit(raw); return () => parseSeatConfig(raw); };
-  assert.throws(broken((raw) => { raw.schemaVersion = 2; }), /schemaVersion must be 1/);
-  assert.throws(broken((raw) => { delete raw.seats["intent"]; }), /missing seat intent/);
-  assert.throws(broken((raw) => { raw.seats["cheap-review"] = neon; }), /unknown seat cheap-review/);
-  assert.throws(broken((raw) => { raw.seats["fable-challenge"] = raw.seats.intent; delete raw.seats.intent; }), /seats were renamed \(.*fable-challenge → intent\); rename the keys in /);
-  assert.throws(broken((raw) => { raw.seats["design"] = { models: [] }; }), /needs a non-empty models list/);
-  assert.throws(broken((raw) => { raw.seats["design"].models.push({ id: "grok-4.6", launch: "cursor", cliModel: "cursor-grok-4.6-high" }); }), /lists a model twice/);
-  assert.throws(broken((raw) => { raw.seats["design"] = { models: [{ id: "gpt-6-astra", launch: "cursor" }] }; }), /gpt-6-astra launches differently in two seats/);
-  assert.throws(broken((raw) => { raw.seats["design"] = { models: [{ id: "gemini-4-neon-high", launch: "cursor" }] }; }), /bare model id without a cursor- prefix or effort suffix/);
-  assert.throws(broken((raw) => { raw.seats["design"].models[0].launch = "ssh"; }), /launch must be one of codex, claude, cursor/);
-  assert.throws(broken((raw) => { raw.seats["design"].accept = "listed"; }), /unknown key "accept"/);
-  assert.throws(broken((raw) => { raw.seats["design"].models[0].cliModel = "grok; rm -rf ~"; }), /cliModel must be one token/);
-  assert.throws(broken((raw) => { raw.providers = {}; }), /unknown key "providers"/);
-  assert.throws(broken((raw) => { raw.seats["design"].models[0].id = " "; }), /models\[0\]\.id is missing/);
+test("the config rejects malformed models and seats, and names the old format", () => {
+  const broken = (edit) => { const raw = clone(); edit(raw); return () => parseConfig(raw); };
+  assert.throws(broken((raw) => { raw.schemaVersion = 1; }), /schemaVersion must be 2/);
+  assert.throws(broken((raw) => { raw.schemaVersion = 3; }), /schemaVersion must be 2/);
+  assert.throws(broken((raw) => { raw.models = {}; }), /models is empty/);
+  assert.throws(broken((raw) => { raw.models["bad id"] = { launch: "x" }; }), /must be one token/);
+  assert.throws(broken((raw) => { raw.models["grok-4.6"].launch = " "; }), /launch must be the command/);
+  assert.throws(broken((raw) => { raw.models["grok-4.6"].launch = "x {promt}"; }), /uses \{promt\}; placeholders are \{prompt\}/);
+  assert.throws(broken((raw) => { raw.models["grok-4.6"].kind = "cursor"; }), /unknown key "kind"/);
+  assert.throws(broken((raw) => { delete raw.seats.intent; }), /seats\.intent must list at least one model id/);
+  assert.throws(broken((raw) => { raw.seats.design = ["not-a-model"]; }), /seats\.design lists "not-a-model", which is not in models/);
+  assert.throws(broken((raw) => { raw.seats.design = ["grok-4.6", "grok-4.6"]; }), /lists a model twice/);
+  assert.throws(broken((raw) => { raw.seats["cheap-review"] = ["grok-4.6"]; }), /unknown seat cheap-review/);
+  assert.throws(broken((raw) => { raw.plans = {}; }), /unknown key "plans"/);
 });
 
-test("plans in the config file fail with a pointer to per-project plan homes", () => {
-  assert.throws(() => parseSeatConfig({ ...clone(), plans: { home: "ref" } }), /plans moved to each project; .*fr project update <id> --plans/);
-});
-
-test("any model, from any lab, can fill any seat the config lists it in", () => {
-  const sameEverywhere = { schemaVersion: 1, seats: Object.fromEntries(["correctness", "design", "intent"].map((role) => [role, neon])) };
+test("a launch command fills placeholders, quoting paths and leaving JSON braces alone", async () => {
   try {
-    useSeatConfig(sameEverywhere);
-    for (const role of ["correctness", "design", "intent"]) assert.equal(seatingFor(role, "gemini-4-neon-xhigh").model, "gemini-4-neon");
-    assert.throws(() => seatingFor("design", "grok-4.6"), /not a valid design model/);
-  } finally { useSeatConfig(null); }
-});
-
-test("editing the config later does not reinterpret recorded reviews", () => {
-  const head = "a".repeat(40), baseHead = "b".repeat(40), claim = "Ship it";
-  const brief = (role) => ({ id: crypto.randomUUID(), event: "created", type: "review", kind: "mrr", role, claim, claimRevision: 1, head, baseHead, model: seatingFor(role).model, seatModels: seatingFor(role).seatModels, route: "cli", ownerTaskIdAtBrief: "owner" });
-  const envelope = (delegation, reviewerTaskId) => validateReview({
-    reviewComplete: true, independent: true, verdict: "GO", kind: "mrr", role: delegation.role, delegationId: delegation.id, claim, reviewerTaskId, head, baseHead, model: delegation.model, route: "cli",
-    findings: [], unresolved: [], summary: "Clean.",
-    scores: { mergeReadiness: 90, structuralRisk: 10, implementationQuality: 80, evidenceConfidence: 90, outcomeConfidence: 80 },
-    scoreRationale: { mergeReadiness: "n", structuralRisk: "n", implementationQuality: "n", evidenceConfidence: "n", outcomeConfidence: "n" },
-    necessity: "necessary", simplerPath: "None found.", scopeDrift: "none", contractIntegrity: "sound", evidenceQuality: "strong"
-  }, delegation);
-  const delegations = ["correctness", "design", "intent"].map(brief);
-  const pending = brief("design");
-  const reviews = delegations.map((delegation, index) => envelope(delegation, `run-${index}`));
-  const args = { kind: "mrr", target: { head, baseHead }, workstream: { claim, claimRevision: 1, ownerTaskId: "owner" }, reviews, delegations };
-  assert.equal(evaluateGate(args).ready, true);
-  try {
-    useSeatConfig(withNeon());
-    assert.equal(evaluateGate(args).ready, true, "a Grok GO briefed before Grok left the config still counts");
-    assert.equal(envelope(pending, "late-grok").model, "grok-4.6", "a Grok brief issued before the edit still records");
-  } finally { useSeatConfig(null); }
+    useConfig({ schemaVersion: 2, models: { m: { launch: `cd {repo} && tool --model {model} --allow "Bash({diff})" --cfg '{"mcpServers":{}}' < {prompt} > {output}` } }, seats: { correctness: ["m"], design: ["m"], intent: ["m"] } });
+    const command = launchCommand("m", { repo: "/tmp/it's here", prompt: "/s/p.md", output: "/s/p.out", diff: "git diff a b --" });
+    assert.equal(command, `cd '/tmp/it'"'"'s here' && tool --model m --allow "Bash(git diff a b --)" --cfg '{"mcpServers":{}}' < '/s/p.md' > '/s/p.out'`);
+    assert.equal(launchCommand("unknown", {}), null);
+    // The quoted path survives a real shell.
+    assert.equal((await exec("sh", ["-c", `cd '/' && echo {repo}`.replace("{repo}", "'/tmp/it'\"'\"'s here'")])).stdout.trim(), "/tmp/it's here");
+  } finally { useConfig(null); }
 });
 
 test("a missing config file explains how to create one", () => {
   const previous = process.env.FIELD_REPORT_CONFIG;
   try {
     process.env.FIELD_REPORT_CONFIG = path.join(os.tmpdir(), "fr-no-such-config.json");
-    useSeatConfig(null);
-    assert.throws(() => seatConfig(), /No Field Report config at .*fr-no-such-config\.json\. Copy config\/config\.example\.json/);
-  } finally { process.env.FIELD_REPORT_CONFIG = previous; useSeatConfig(null); }
+    useConfig(null);
+    assert.throws(() => loadConfig(), /No Field Report config at .*fr-no-such-config\.json\. Copy .*config\.example\.json/);
+  } finally { process.env.FIELD_REPORT_CONFIG = previous; useConfig(null); }
 });
 
-test("fr seats prints the resolved panel, and briefs follow the config", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "fr-seats-cli-"));
-  const repo = path.join(root, "repo"), origin = path.join(root, "origin.git"), state = path.join(root, "state"), seats = path.join(root, "config.json");
-  await writeFile(seats, JSON.stringify(clone()));
-  const env = { ...process.env, FIELD_REPORT_STATE_ROOT: state, FIELD_REPORT_CONFIG: seats };
-  delete env.CODEX_THREAD_ID;
-  const run = async (args) => (await exec(process.execPath, [cli, ...args], { cwd: repo, env })).stdout;
-  await exec("git", ["init", "-b", "main", repo]);
-  for (const [key, value] of [["user.email", "fr-test@example.invalid"], ["user.name", "Field Report Test"]]) await exec("git", ["config", key, value], { cwd: repo });
-  await writeFile(path.join(repo, "README.md"), "test\n");
-  await exec("git", ["add", "README.md"], { cwd: repo });
-  await exec("git", ["commit", "-m", "initial"], { cwd: repo });
-  await exec("git", ["clone", "--bare", repo, origin]);
-  await exec("git", ["remote", "add", "origin", origin], { cwd: repo });
-  await exec("git", ["fetch", "origin"], { cwd: repo });
-  await exec("git", ["checkout", "-b", "feature"], { cwd: repo });
-  await writeFile(path.join(repo, "README.md"), "feature\n");
-  await exec("git", ["commit", "-am", "feature"], { cwd: repo });
-  await run(["project", "add", "sample", "--label", "Sample", "--repo", repo]);
-  await run(["create", "outcome", "--project", "sample", "--title", "Outcome", "--outcome", "Ship it", "--branch", "feature", "--owner-task", "owner-1"]);
-  const machine = await run(["seats"]);
-  assert.match(machine, new RegExp(`Config: ${seats}`));
-  assert.match(machine, /design:\n  default: grok-4\.6 via cursor \(cursor-grok-4\.6-high\)/);
-  assert.match(machine, /intent:\n  default: claude-opus-5-5 via claude\n  also valid: claude-fable-5-1 via claude/);
-  await writeFile(seats, JSON.stringify(withNeon()));
-  const brief = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "design"]));
-  assert.deepEqual([brief.delegation.model, brief.delegation.seatModels], ["gemini-4-neon", ["gemini-4-neon"]]);
-  assert.equal(brief.execution.launch, "fr-cursor-review --model gemini-4-neon-high --print --output-format stream-json --sandbox enabled --trust < <prompt>");
-  await writeFile(path.join(repo, "README.md"), "staged\n");
-  await exec("git", ["add", "README.md"], { cwd: repo });
-  const before = (await createStore(state).delegations("outcome")).length;
-  await assert.rejects(run(["review", "brief", "outcome", "--kind", "crr", "--role", "crr", "--model", "unlisted-model", "--route", "cli"]), /unlisted-model has no launcher in .*config\.json\. List it in a seat's models there, or use --route native/);
-  assert.equal((await createStore(state).delegations("outcome")).length, before, "a launch that cannot resolve writes no brief");
+test("fr seats prints the panel and the unseated models", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "fr-seats-cli-"));
+  const file = path.join(dir, "config.json");
+  await writeFile(file, JSON.stringify(clone()));
+  const { stdout } = await exec(process.execPath, [path.resolve("bin/fr.mjs"), "seats"], { env: { ...process.env, FIELD_REPORT_CONFIG: file } });
+  assert.match(stdout, new RegExp(`Config: ${file}`));
+  assert.match(stdout, /^intent: claude-opus-5-5 \(default\), claude-fable-5-1, claude-fable-5$/m);
+  assert.match(stdout, /^also configured \(CRR, or add to a seat\): gemini-4-neon$/m);
 });

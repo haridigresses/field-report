@@ -7,45 +7,40 @@ function tryParse(text) {
   catch { return undefined; }
 }
 
-function unfence(text) {
-  const match = String(text).match(/```(?:json)?\s*([\s\S]*?)```/);
-  return match ? match[1].trim() : "";
+const isEnvelope = (value) => isObject(value) && Object.hasOwn(value, "verdict");
+
+// Every balanced {...} span, skipping braces inside JSON strings.
+function* braceSpans(text) {
+  for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
+    let depth = 0;
+    let inString = false;
+    for (let index = start; index < text.length; index += 1) {
+      const char = text[index];
+      if (inString) {
+        if (char === "\\") index += 1;
+        else if (char === '"') inString = false;
+      } else if (char === '"') inString = true;
+      else if (char === "{") depth += 1;
+      else if (char === "}" && (depth -= 1) === 0) { yield text.slice(start, index + 1); break; }
+    }
+  }
 }
 
+// The reviewer's JSON object in whatever it printed: the whole text, else a
+// fenced block (last first), else the last balanced object with a verdict.
 function parseObject(text) {
   const trimmed = String(text ?? "").trim();
-  const value = tryParse(trimmed) ?? tryParse(unfence(trimmed));
-  if (isObject(value)) return value;
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start >= 0 && end > start) {
-    const nested = tryParse(trimmed.slice(start, end + 1));
-    if (isObject(nested)) return nested;
+  const whole = tryParse(trimmed);
+  if (isObject(whole)) return whole;
+  const fences = [...trimmed.matchAll(/```[\w-]*[ \t]*\n([\s\S]*?)```/g)].map((match) => tryParse(match[1].trim())).reverse();
+  const fenced = fences.find(isEnvelope);
+  if (fenced) return fenced;
+  let found;
+  for (const span of braceSpans(trimmed)) {
+    const value = tryParse(span);
+    if (isEnvelope(value)) found = value;
   }
-  return undefined;
-}
-
-function successfulClaudeResult(value) {
-  if (!isObject(value) || value.is_error !== false || value.subtype !== "success") return undefined;
-  if (typeof value.result === "string") return String(value.result).trim() ? parseObject(value.result) : undefined;
-  return isObject(value.result) ? value.result : undefined;
-}
-
-function successfulCursorResult(value) {
-  if (!isObject(value) || value.type !== "result") return undefined;
-  if (value.is_error !== false || value.subtype !== "success") return undefined;
-  if (typeof value.result === "string") return String(value.result).trim() ? parseObject(value.result) : undefined;
-  if (isObject(value.result) && value.result.reviewComplete != null) return value.result;
-  return undefined;
-}
-
-function cursorStreamResult(text) {
-  let last;
-  for (const line of String(text).split(/\n/)) {
-    const value = tryParse(line.trim());
-    if (isObject(value) && value.type === "result") last = value;
-  }
-  return last;
+  return found;
 }
 
 function stringList(value, field) {
@@ -61,33 +56,19 @@ function stringList(value, field) {
 }
 
 export function parseEnvelope(text) {
-  const value = parseObject(text) || cursorStreamResult(text);
-  if (!value) throw new Error("Review file must contain a JSON object");
-  return successfulClaudeResult(value) || successfulCursorResult(value) || value;
+  const value = parseObject(text);
+  if (!value) throw new Error("Review file must contain a JSON object with verdict, findings, unresolved, questions, summary, scores and simplerPath");
+  return value;
 }
 
-export function normalizeReview(input, delegation, binding) {
-  if (!isObject(input) || !delegation) return input;
+// Identity echoed by the reviewer must match the brief it answers.
+export function normalizeReview(input, brief) {
+  if (!isObject(input)) return input;
   const next = { ...input };
-  const identity = {
-    delegationId: delegation.id,
-    kind: delegation.kind,
-    role: delegation.role,
-    claim: delegation.claim,
-    head: delegation.head,
-    baseHead: delegation.baseHead,
-    model: delegation.model,
-    route: delegation.route,
-    ...(delegation.kind === "crr" ? { tree: delegation.tree } : {}),
-    ...(binding?.taskId ? { reviewerTaskId: binding.taskId } : {})
-  };
+  const identity = { briefId: brief.id, kind: brief.kind, role: brief.role, head: brief.head, baseHead: brief.baseHead, ...(brief.tree ? { tree: brief.tree } : {}) };
   for (const [key, value] of Object.entries(identity)) {
-    if (Object.hasOwn(next, key) && next[key] !== value) throw new Error(`Review ${key} conflicts with its delegation binding`);
-    next[key] = value;
+    if (next[key] != null && next[key] !== value) throw new Error(`Review ${key} ${JSON.stringify(next[key])} conflicts with brief ${brief.id} (${value})`);
   }
-  delete next.legacy;
-  if (Object.hasOwn(next, "findings")) next.findings = stringList(next.findings, "findings");
-  if (Object.hasOwn(next, "unresolved")) next.unresolved = stringList(next.unresolved, "unresolved");
-  if (Object.hasOwn(next, "questions")) next.questions = stringList(next.questions, "questions");
+  for (const field of ["findings", "unresolved", "questions"]) if (Object.hasOwn(next, field)) next[field] = stringList(next[field], field);
   return next;
 }

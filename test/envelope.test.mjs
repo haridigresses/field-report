@@ -1,4 +1,4 @@
-import "./support/seats.mjs";
+import "./seats-config.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseEnvelope, normalizeReview } from "../src/envelope.mjs";
@@ -13,112 +13,48 @@ test("parseEnvelope accepts one fenced JSON object", () => {
   assert.deepEqual(parseEnvelope(`Here is the review:\n\`\`\`json\n${JSON.stringify(review, null, 2)}\n\`\`\`\n`), review);
 });
 
-test("parseEnvelope accepts a Claude CLI result string", () => {
-  const wrapper = { is_error: false, subtype: "success", result: JSON.stringify(review) };
-  assert.deepEqual(parseEnvelope(JSON.stringify(wrapper)), review);
+test("parseEnvelope finds the JSON object in a plain-text reply and rejects text without one", () => {
+  assert.deepEqual(parseEnvelope(`I inspected the diff.\n\n${JSON.stringify(review)}\n\nDone.`), review);
+  assert.throws(() => parseEnvelope("Looks good to me."), /must contain a JSON object/);
+  assert.throws(() => parseEnvelope("[1, 2]"), /must contain a JSON object/);
 });
 
-test("parseEnvelope accepts a Claude CLI result object", () => {
-  const wrapper = { is_error: false, subtype: "success", result: review };
-  assert.deepEqual(parseEnvelope(JSON.stringify(wrapper)), review);
-});
+const brief = { id: "a1b2c3d4", kind: "crr", role: "crr", head: "a".repeat(40), baseHead: "b".repeat(40), tree: "c".repeat(40), model: "composer-2" };
 
-test("parseEnvelope does not unwrap a failed Claude CLI wrapper", () => {
-  const wrapper = { is_error: true, subtype: "error", result: JSON.stringify(review) };
-  assert.deepEqual(parseEnvelope(JSON.stringify(wrapper)), wrapper);
-});
-
-test("parseEnvelope does not unwrap a wrapper missing the success contract", () => {
-  const wrapper = { result: JSON.stringify(review) };
-  assert.deepEqual(parseEnvelope(JSON.stringify(wrapper)), wrapper);
-});
-
-test("parseEnvelope does not unwrap a successful wrapper with an empty result", () => {
-  const wrapper = { is_error: false, subtype: "success", result: "  " };
-  assert.deepEqual(parseEnvelope(JSON.stringify(wrapper)), wrapper);
-});
-
-test("parseEnvelope accepts a Cursor CLI stream-json result line", () => {
-  const stream = [
-    JSON.stringify({ type: "system", subtype: "init" }),
-    JSON.stringify({ type: "result", subtype: "success", is_error: false, result: JSON.stringify(review) })
-  ].join("\n");
-  assert.deepEqual(parseEnvelope(stream), review);
-});
-
-test("parseEnvelope does not unwrap a failed Cursor result wrapper", () => {
-  const wrapper = { type: "result", subtype: "error", is_error: true, result: JSON.stringify(review) };
-  assert.deepEqual(parseEnvelope(JSON.stringify(wrapper)), wrapper);
-});
-
-test("parseEnvelope does not unwrap a Cursor result missing is_error", () => {
-  const wrapper = { type: "result", subtype: "success", result: JSON.stringify(review) };
-  assert.deepEqual(parseEnvelope(JSON.stringify(wrapper)), wrapper);
-});
-
-test("parseEnvelope does not unwrap a Cursor result missing subtype", () => {
-  const wrapper = { type: "result", is_error: false, result: JSON.stringify(review) };
-  assert.deepEqual(parseEnvelope(JSON.stringify(wrapper)), wrapper);
-});
-
-test("parseEnvelope extracts a JSON object after wrapper preamble", () => {
-  const wrapper = { is_error: false, subtype: "success", result: `Sure.\n${JSON.stringify(review)}` };
-  assert.deepEqual(parseEnvelope(JSON.stringify(wrapper)), review);
-});
-
-const delegation = {
-  id: "11111111-1111-1111-1111-111111111111", kind: "crr", role: "crr",
-  claim: "Seat the three personas.", head: "a".repeat(40), baseHead: "b".repeat(40),
-  tree: "c".repeat(40), model: "composer-2", route: "native"
-};
-
-test("normalizeReview fills omitted identity without changing substantive evidence", () => {
+test("normalizeReview keeps substantive evidence and flattens single-field text objects", () => {
   const input = { reviewComplete: true, independent: true, verdict: "NO_GO",
     findings: [{ text: "Real defect" }], unresolved: ["Could not inspect diff"],
     summary: "Limited evidence", questions: [{ text: "Keep old reviews?" }] };
-  const normalized = normalizeReview(input, delegation);
-  assert.equal(normalized.delegationId, delegation.id);
-  assert.equal(normalized.head, delegation.head);
-  assert.equal(normalized.tree, delegation.tree);
+  const normalized = normalizeReview(input, brief);
   assert.deepEqual(normalized.findings, ["Real defect"]);
   assert.deepEqual(normalized.unresolved, input.unresolved);
   assert.equal(normalized.verdict, "NO_GO");
-  assert.equal(normalized.summary, input.summary);
   assert.deepEqual(normalized.questions, ["Keep old reviews?"]);
 });
 
-test("normalizeReview rejects conflicting supplied identity instead of retargeting evidence", () => {
-  for (const key of ["delegationId", "kind", "role", "claim", "head", "baseHead", "tree", "model", "route"]) {
-    assert.throws(() => normalizeReview({ [key]: "wrong", findings: [], unresolved: [] }, delegation), new RegExp(key));
+test("normalizeReview rejects echoed identity that conflicts with the brief", () => {
+  for (const key of ["briefId", "kind", "role", "head", "baseHead", "tree"]) {
+    assert.throws(() => normalizeReview({ [key]: "wrong", findings: [] }, brief), new RegExp(key));
   }
+  assert.equal(normalizeReview({ briefId: brief.id, head: brief.head, findings: [] }, brief).briefId, brief.id);
 });
 
 test("normalization cannot erase malformed findings or promote pass into GO", () => {
   for (const key of ["findings", "unresolved"]) {
     for (const value of [[{ detail: "Cannot inspect diff" }], [{ text: "Looks fine", limitation: "Cannot inspect diff" }], [null], [42], [" "]]) {
-      assert.throws(() => normalizeReview({ findings: [], unresolved: [], [key]: value }, delegation));
+      assert.throws(() => normalizeReview({ findings: [], unresolved: [], [key]: value }, brief));
     }
   }
-  const normalized = normalizeReview({ verdict: "pass", summary: "Cannot inspect diff" }, delegation);
+  const normalized = normalizeReview({ verdict: "pass", summary: "Cannot inspect diff" }, brief);
   assert.equal(normalized.verdict, "pass");
-  assert.equal(normalized.summary, "Cannot inspect diff");
   assert.equal(normalized.findings, undefined);
-  assert.notEqual(normalized.reviewComplete, true);
 });
 
-test("normalizeReview drops a supplied legacy flag", () => {
-  const persona = normalizeReview({ legacy: true, findings: [], unresolved: [] }, {
-    id: "11111111-1111-1111-1111-111111111111", kind: "mrr", role: "design",
-    claim: "Claim", head: "a".repeat(40), baseHead: "b".repeat(40), model: "grok-4.6", route: "cli"
-  });
-  assert.equal("legacy" in persona, false);
-});
-
-test("normalizeReview preserves a supplied MRR tree for validation to reject", () => {
-  const normalized = normalizeReview({ tree: "c".repeat(40), findings: [], unresolved: [] }, {
-    id: "11111111-1111-1111-1111-111111111111", kind: "mrr", role: "design",
-    claim: "Claim", head: "a".repeat(40), baseHead: "b".repeat(40), model: "grok-4.6", route: "cli"
-  });
-  assert.equal(normalized.kind, "mrr");
-  assert.equal(normalized.tree, "c".repeat(40));
+test("parseEnvelope finds the verdict object past braces in prose and earlier code fences", () => {
+  const go = { verdict: "GO", summary: "Uses {braces} and \"quotes\" inside strings", findings: [] };
+  assert.deepEqual(parseEnvelope(`The config uses {prompt} and {output}; see {"not": "it"}.\n\n${JSON.stringify(go)}\n\nThanks {done}.`), go);
+  const fencedTwice = `Here is the change I looked at:\n\`\`\`js\nconst x = { a: 1 };\n\`\`\`\nAnd an example envelope:\n\`\`\`json\n{"verdict":"NO_GO","findings":["old"]}\n\`\`\`\nMy review:\n\`\`\`json\n${JSON.stringify(go, null, 2)}\n\`\`\`\n`;
+  assert.deepEqual(parseEnvelope(fencedTwice), go, "the last fenced envelope wins");
+  assert.deepEqual(parseEnvelope(`Before {"verdict":"NO_GO","findings":["draft"]} and then {"verdict":"GO","findings":[]} last.`), { verdict: "GO", findings: [] });
+  assert.throws(() => parseEnvelope("No JSON here, just {placeholders} and {\"x\": 1}."), /must contain a JSON object/);
 });
