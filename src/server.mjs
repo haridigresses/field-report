@@ -38,12 +38,7 @@ function body(req) {
 }
 
 async function projectList(store) {
-  const [projects, streams] = await Promise.all([store.projects(), store.workstreams()]);
-  return Promise.all(projects.map(async (project) => ({
-    ...project,
-    repoExists: await access(project.repoPath).then(() => true, () => false),
-    workstreams: streams.filter((stream) => stream.project === project.id).length
-  })));
+  return Promise.all((await store.projects()).map(async (project) => ({ ...project, repoExists: await access(project.repoPath).then(() => true, () => false) })));
 }
 
 // Suggestions only: the page offers them, and any typed id still works.
@@ -86,7 +81,7 @@ export function createServer({ port, store = createStore(), probe = defaultProbe
       let input;
       try { input = JSON.parse(await body(req)); } catch (error) { return json(res, 400, { error: error.message }); }
       try {
-        if (pathname === "/api/projects/remove") await store.removeProject(input.id, { withWorkstreams: input.withWorkstreams === true, expectedWorkstreams: Number.isInteger(input.expectedWorkstreams) ? input.expectedWorkstreams : null });
+        if (pathname === "/api/projects/remove") await store.removeProject(input.id);
         else await store.updateProject(input.id, { label: input.label, githubRepo: input.githubRepo, baseBranch: input.baseBranch, todos: input.todos, plans: input.plans });
         return json(res, 200, { projects: await projectList(store), todoServices: TODO_SERVICES, planServices: PLAN_SERVICES });
       } catch (error) { return json(res, 400, { error: error.message }); }

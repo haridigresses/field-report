@@ -1,141 +1,50 @@
 import "./support/seats.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFile, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createStore } from "../src/store.mjs";
+import { branchKey, createStore } from "../src/store.mjs";
 
-test("store keeps canonical runtime state outside application source", async () => {
+test("branch keys are reversible, collision-free file names", () => {
+  for (const branch of ["main", "feat/x", "feat%2Fx", "a.b", "..", "release/1.2"]) {
+    assert.equal(decodeURIComponent(branchKey(branch)), branch);
+    assert.doesNotMatch(branchKey(branch), /[/.]/);
+  }
+  assert.notEqual(branchKey("feat/x"), branchKey("feat%2Fx"));
+});
+
+test("each branch of each project has its own append-only log", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "fr-state-"));
   const store = createStore(root);
-  await store.saveProject({ id: "sample", label: "Sample", repoPath: root });
-  await store.saveWorkstream({ id: "sample-outcome", project: "sample", title: "Outcome", outcome: "Deliver it", summary: "Active" });
-  const stream = await store.workstream("sample-outcome");
-  assert.equal(stream.schemaVersion, 2);
-  assert.equal(stream.claimRevision, 1);
-  assert.equal((await store.events(stream.id)).length, 0);
-  await assert.rejects(store.saveWorkstream({ id: "sample-outcome", project: "sample", title: "Duplicate", outcome: "Duplicate", summary: "Duplicate" }), /already exists/);
-  const project = await store.updateProject("sample", { baseBranch: "develop" });
-  assert.equal(project.baseBranch, "develop");
-  assert.equal(project.revision, 2);
-  const changedClaim = await store.saveWorkstream({ ...stream, claim: "A changed claim" });
-  assert.equal(changedClaim.claimRevision, 2);
-  const changedSummary = await store.saveWorkstream({ ...changedClaim, summary: "New status only" });
-  assert.equal(changedSummary.claimRevision, 2);
-  const withNext = await store.saveWorkstream({ ...changedSummary, next: "Record CRR then commit" });
-  assert.equal(withNext.next, "Record CRR then commit");
-  const cleared = await store.saveWorkstream({ ...withNext, next: "" });
-  assert.equal(cleared.next, null);
+  await store.saveProject({ id: "sample", repoPath: root });
+  await assert.rejects(store.saveProject({ id: "sample", repoPath: root }), /already exists/);
+  await store.append("sample", "feat/a", { type: "decision", text: "Keep it small" });
+  await store.append("sample", "feat/b", { type: "decision", text: "Other branch" });
+  assert.deepEqual((await store.log("sample", "feat/a")).map((entry) => entry.text), ["Keep it small"]);
+  assert.deepEqual(await store.log("sample", "never"), []);
+  assert.deepEqual((await readdir(path.join(root, "branches", "sample"))).sort(), ["feat%2Fa.jsonl", "feat%2Fb.jsonl"]);
+  await assert.rejects(store.append("sample", "feat/a", { type: "x" }, () => { throw new Error("refused under lock"); }), /refused under lock/);
+  assert.equal((await store.log("sample", "feat/a")).length, 1, "a refused append writes nothing");
+  const extra = await store.append("sample", "feat/a", { type: "review" }, (entries) => ({ seen: entries.length }));
+  assert.equal(extra.seen, 1);
+  await store.removeProject("sample");
+  assert.deepEqual(await store.projects(), []);
+  assert.deepEqual(await store.log("sample", "feat/a"), [], "removing a project removes its review records");
 });
 
-test("store records only explicit material events", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "fr-events-"));
-  const store = createStore(root);
-  await store.saveProject({ id: "sample", label: "Sample", repoPath: root });
-  await store.saveWorkstream({ id: "sample-outcome", project: "sample", title: "Outcome", outcome: "Deliver it", summary: "Active" }, { type: "created", text: "Created" });
-  assert.deepEqual((await store.events("sample-outcome")).map((event) => event.type), ["created"]);
+test("concurrent appends serialize under the lock", async () => {
+  const store = createStore(await mkdtemp(path.join(os.tmpdir(), "fr-lock-")));
+  const results = await Promise.all(Array.from({ length: 6 }, (_, index) => store.append("p", "b", { type: "n", index }, (entries) => ({ before: entries.length }))));
+  assert.deepEqual(results.map((entry) => entry.before).sort(), [0, 1, 2, 3, 4, 5]);
 });
 
-test("store rejects a stale read-modify-write instead of losing a concurrent update", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "fr-revision-"));
-  const store = createStore(root);
-  await store.saveProject({ id: "sample", label: "Sample", repoPath: root });
-  const first = await store.saveWorkstream({ id: "sample-outcome", project: "sample", title: "Outcome", outcome: "Deliver it", summary: "Active" });
-  await store.saveWorkstream({ ...first, summary: "Newer update" });
-  await assert.rejects(store.saveWorkstream({ ...first, summary: "Stale update" }), /changed since it was read/);
-});
-
-test("store rejects rebinding a delegation to a different task", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "fr-binding-"));
-  const store = createStore(root);
-  await store.saveProject({ id: "sample", label: "Sample", repoPath: root });
-  await store.saveWorkstream({ id: "sample-outcome", project: "sample", title: "Outcome", outcome: "Deliver it", summary: "Active" });
-  const delegation = await store.addDelegation("sample-outcome", { type: "work" });
-  await store.addDelegationEvent("sample-outcome", delegation.id, { event: "bound", taskId: "task-a" });
-  await store.addDelegationEvent("sample-outcome", delegation.id, { event: "bound", taskId: "task-a" });
-  await assert.rejects(store.addDelegationEvent("sample-outcome", delegation.id, { event: "bound", taskId: "task-b" }), /already bound to task-a/);
-});
-
-test("store atomically records a review delegation once", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "fr-review-once-"));
-  const store = createStore(root);
-  await store.saveProject({ id: "sample", label: "Sample", repoPath: root });
-  await store.saveWorkstream({ id: "sample-outcome", project: "sample", title: "Outcome", outcome: "Deliver it", summary: "Active" });
-  const value = { delegationId: "delegation-1", verdict: "NO_GO", findings: [], unresolved: [] };
-  const results = await Promise.allSettled([store.addReview("sample-outcome", value), store.addReview("sample-outcome", value)]);
-  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
-  assert.equal(results.filter((result) => result.status === "rejected").length, 1);
-  assert.equal((await store.reviews("sample-outcome")).length, 1);
-});
-
-test("store rejects provider-failure events and ignores historical failed records", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "fr-review-terminal-"));
-  const store = createStore(root);
-  await store.saveProject({ id: "sample", label: "Sample", repoPath: root });
-  await store.saveWorkstream({ id: "sample-outcome", project: "sample", title: "Outcome", outcome: "Deliver it", summary: "Active" });
-  const delegation = await store.addDelegation("sample-outcome", { type: "review" });
-  await store.addDelegationEvent("sample-outcome", delegation.id, { event: "bound", taskId: "reviewer-1" });
-  await assert.rejects(store.addDelegationEvent("sample-outcome", delegation.id, { event: "failed", taskId: "reviewer-1", reason: "provider failed" }), /does not record provider failure/);
-  await appendFile(path.join(root, "delegations", "sample-outcome.jsonl"), `${JSON.stringify({ id: delegation.id, workstreamId: "sample-outcome", event: "failed", taskId: "reviewer-1" })}\n`);
-  const recorded = await store.addReview("sample-outcome", { delegationId: delegation.id, findings: [], unresolved: [] });
-  assert.equal(recorded.review.delegationId, delegation.id);
-  assert.equal((await store.reviews("sample-outcome")).length, 1);
-});
-
-test("store rejects review recording against a concurrently changed claim", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "fr-review-claim-"));
-  const store = createStore(root);
-  await store.saveProject({ id: "sample", label: "Sample", repoPath: root });
-  const stream = await store.saveWorkstream({ id: "sample-outcome", project: "sample", title: "Outcome", outcome: "Deliver it", summary: "Active" });
-  await store.saveWorkstream({ ...stream, claim: "Changed claim" });
-  await assert.rejects(store.addReview("sample-outcome", { delegationId: "delegation-1", expectedClaimRevision: stream.claimRevision, findings: [], unresolved: [] }), /claim changed while the review was being recorded/);
-});
-
-test("store assigns finding IDs only to mrr reviews", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "fr-review-ids-kind-"));
-  const store = createStore(root);
-  await store.saveProject({ id: "sample", label: "Sample", repoPath: root });
-  await store.saveWorkstream({ id: "sample-outcome", project: "sample", title: "Outcome", outcome: "Deliver it", summary: "Active" });
-  const crr = await store.addReview("sample-outcome", { delegationId: "delegation-crr", kind: "crr", findings: ["Owner-facing gap"], unresolved: [] });
-  const mrr = await store.addReview("sample-outcome", { delegationId: "delegation-mrr", kind: "mrr", findings: ["Durable defect"], unresolved: [] });
-  assert.deepEqual(crr.assignedFindingIds, []);
-  assert.deepEqual(mrr.assignedFindingIds, ["F1"]);
-});
-
-test("store assigns finding IDs atomically across concurrent reviews", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "fr-review-ids-"));
-  const store = createStore(root);
-  await store.saveProject({ id: "sample", label: "Sample", repoPath: root });
-  await store.saveWorkstream({ id: "sample-outcome", project: "sample", title: "Outcome", outcome: "Deliver it", summary: "Active" });
-  const [first, second] = await Promise.all([
-    store.addReview("sample-outcome", { delegationId: "delegation-1", kind: "mrr", findings: ["First"], unresolved: [] }),
-    store.addReview("sample-outcome", { delegationId: "delegation-2", kind: "mrr", findings: ["Second"], unresolved: [] })
-  ]);
-  assert.deepEqual(new Set([...first.assignedFindingIds, ...second.assignedFindingIds]), new Set(["F1", "F2"]));
-});
-
-test("store aborts a review when pre-append target validation fails", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "fr-review-target-"));
-  const store = createStore(root);
-  await store.saveProject({ id: "sample", label: "Sample", repoPath: root });
-  await store.saveWorkstream({ id: "sample-outcome", project: "sample", title: "Outcome", outcome: "Deliver it", summary: "Active" });
-  await assert.rejects(store.addReview("sample-outcome", { delegationId: "delegation-1", findings: [], unresolved: [] }, { beforeAppend: async () => { throw new Error("target moved"); } }), /target moved/);
-  assert.equal((await store.reviews("sample-outcome")).length, 0);
-});
-
-test("one reviewer run cannot bind to two review delegations even concurrently", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "fr-run-binding-"));
-  const store = createStore(root);
-  await store.saveProject({ id: "sample", label: "Sample", repoPath: root });
-  await store.saveWorkstream({ id: "sample-outcome", project: "sample", title: "Outcome", outcome: "Deliver it" });
-  const first = await store.addDelegation("sample-outcome", { type: "review" });
-  const second = await store.addDelegation("sample-outcome", { type: "review" });
-  const results = await Promise.allSettled([first, second].map((d) => store.addDelegationEvent("sample-outcome", d.id, { event: "bound", taskId: "same-run" })));
-  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
-  assert.match(results.find((r) => r.status === "rejected").reason.message, /already bound/);
-  const bound = (await store.delegations("sample-outcome")).find((r) => r.event === "bound");
-  await store.addDelegationEvent("sample-outcome", bound.id, { event: "bound", taskId: "same-run" });
+test("a brief's prompt is written beside the state with a suggested output path", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "fr-brief-"));
+  const files = await createStore(root).writePrompt("abc12345", "Review this");
+  assert.equal(files.prompt, path.join(root, "briefs", "abc12345.md"));
+  assert.equal(files.output, path.join(root, "briefs", "abc12345.out"));
+  assert.equal(await readFile(files.prompt, "utf8"), "Review this");
 });
 
 test("projects send todos to GitHub Issues by default, or to another service with a free-text reference", async () => {
@@ -151,10 +60,6 @@ test("projects send todos to GitHub Issues by default, or to another service wit
   await assert.rejects(store.updateProject("sample", { todos: { service: "af" } }), /Todos must be github, linear, notion, ref/);
   await assert.rejects(store.updateProject("sample", { todos: { reference: "x", clearReference: true } }), /not both/);
   await assert.rejects(store.updateProject("sample", { todos: { reference: "todo\nTodos: elsewhere" } }), /control characters or line breaks/);
-  const { todosFor, describeTodos } = await import("../src/store.mjs");
-  assert.deepEqual(todosFor({ id: "old", tracker: { kind: "af" } }), { service: "github", reference: null }, "the retired tracker field is ignored");
-  assert.equal(describeTodos({ service: "github", reference: null }, { githubRepo: "owner/sample" }), "GitHub issues in owner/sample (gh issue create)");
-  assert.equal(describeTodos({ service: "linear", reference: "ENG" }, {}), "Linear: ENG, through this host's Linear MCP connector");
 });
 
 test("each project has a plan home: repo by default, or a service with an optional reference", async () => {
@@ -165,9 +70,5 @@ test("each project has a plan home: repo by default, or a service with an option
   assert.deepEqual((await store.updateProject("sample", { plans: { service: "ref" } })).plans, { service: "ref", reference: null });
   await assert.rejects(store.updateProject("sample", { plans: { service: "jira" } }), /Plan home must be repo, linear, notion, ref/);
   await assert.rejects(store.updateProject("sample", { plans: { service: "repo", reference: "x" } }), /takes no reference/);
-  const { plansFor, describePlans } = await import("../src/store.mjs");
-  assert.deepEqual(plansFor({ id: "old" }), { service: "repo", reference: null });
-  assert.equal(describePlans({ service: "ref", reference: "Eng" }), "Ref: Eng, through this host's Ref MCP connector");
   assert.equal(JSON.parse(await readFile(path.join(root, "projects", "sample.json"), "utf8")).plans.service, "ref");
 });
-

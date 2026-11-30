@@ -148,7 +148,6 @@ function renderProjects() {
       <div class="project-head">
         <strong>${escape(project.id)}</strong>
         <small class="${project.repoExists ? "quiet" : "warn"}">${escape(project.repoPath)}${project.repoExists ? "" : " — folder not found"}</small>
-        <small class="quiet">${project.workstreams} workstream${project.workstreams === 1 ? "" : "s"}</small>
       </div>
       <div class="project-fields">
         <label>GitHub repo <input data-field="githubRepo" value="${escape(project.githubRepo || "")}" placeholder="owner/name"></label>
@@ -199,9 +198,8 @@ projectsEl.addEventListener("click", async (event) => {
   const project = projects.find((item) => item.id === card.dataset.id);
   const value = (field) => card.querySelector(`[data-field="${field}"]`).value.trim();
   if (action === "remove-project") {
-    const extra = project.workstreams ? ` and its ${project.workstreams} workstream${project.workstreams === 1 ? "" : "s"} with their review records` : "";
-    if (!confirm(`Remove ${project.id}${extra}? This cannot be undone.`)) return;
-    return projectRequest("/api/projects/remove", { id: project.id, withWorkstreams: true, expectedWorkstreams: project.workstreams }, `Removed ${project.id}.`);
+    if (!confirm(`Remove ${project.id} and its review records? This cannot be undone.`)) return;
+    return projectRequest("/api/projects/remove", { id: project.id }, `Removed ${project.id}.`);
   }
   const destination = (service, reference) => (value(reference) ? { service: value(service), reference: value(reference) } : { service: value(service), clearReference: true });
   return projectRequest("/api/projects/update", { id: project.id, githubRepo: value("githubRepo"), baseBranch: value("baseBranch"), todos: destination("todoService", "todoReference"), plans: destination("planService", "planReference") }, `Saved ${project.id}.`);

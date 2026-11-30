@@ -1,345 +1,183 @@
 import "./support/seats.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
-import { createStore } from "../src/store.mjs";
 
 const exec = promisify(execFile);
 const cli = path.resolve("bin/fr.mjs");
-function testEnv(state) {
-  const env = { ...process.env, FIELD_REPORT_STATE_ROOT: state };
-  delete env.CODEX_THREAD_ID;
-  return env;
+const git = (args, cwd) => exec("git", args, { cwd });
+
+async function fr(args, cwd, state) {
+  return (await exec(process.execPath, [cli, ...args], { cwd, env: { ...process.env, FIELD_REPORT_STATE_ROOT: state } })).stdout;
 }
-const run = async (args, cwd, state) => (await exec(process.execPath, [cli, ...args], { cwd, env: testEnv(state) })).stdout;
+// A failing fr call's combined output, for asserting on BLOCKED and errors.
+async function frFails(args, cwd, state) {
+  try { await fr(args, cwd, state); } catch (error) { return `${error.stdout}${error.stderr}`; }
+  throw new Error(`fr ${args.join(" ")} succeeded`);
+}
 
 async function fixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), "fr-cli-"));
   const repo = path.join(root, "repo"), origin = path.join(root, "origin.git"), state = path.join(root, "state");
-  await exec("git", ["init", "-b", "main", repo]);
-  await exec("git", ["config", "user.email", "fr-test@example.invalid"], { cwd: repo });
-  await exec("git", ["config", "user.name", "Field Report Test"], { cwd: repo });
+  await git(["init", "-q", "-b", "main", repo]);
+  await git(["config", "user.email", "fr-test@example.invalid"], repo);
+  await git(["config", "user.name", "Field Report Test"], repo);
   await writeFile(path.join(repo, "README.md"), "test\n");
-  await exec("git", ["add", "README.md"], { cwd: repo });
-  await exec("git", ["commit", "-m", "initial"], { cwd: repo });
-  await exec("git", ["clone", "--bare", repo, origin]);
-  await exec("git", ["remote", "add", "origin", origin], { cwd: repo });
-  await exec("git", ["fetch", "origin"], { cwd: repo });
-  await run(["project", "add", "sample", "--label", "Sample", "--repo", repo], repo, state);
-  await run(["create", "outcome", "--project", "sample", "--title", "Outcome", "--outcome", "Ship bounded change", "--branch", "main", "--owner-task", "owner-1"], repo, state);
-  return { root, repo, origin, state };
+  await git(["add", "README.md"], repo);
+  await git(["commit", "-q", "-m", "initial"], repo);
+  await git(["clone", "-q", "--bare", repo, origin]);
+  await git(["remote", "add", "origin", origin], repo);
+  await git(["fetch", "-q", "origin"], repo);
+  await fr(["project", "add", "sample", "--repo", repo], repo, state);
+  return { root, repo, state };
 }
 
-async function featureBranch({ repo, state }) {
-  await exec("git", ["checkout", "-b", "feature"], { cwd: repo });
-  await writeFile(path.join(repo, "README.md"), "feature\n");
-  await exec("git", ["add", "README.md"], { cwd: repo });
-  await exec("git", ["commit", "-m", "feature"], { cwd: repo });
-  await run(["update", "outcome", "--branch", "feature"], repo, state);
+async function commit(repo, file, content, message) {
+  await writeFile(path.join(repo, file), content);
+  await git(["add", file], repo);
+  await git(["commit", "-q", "-m", message], repo);
+  return (await git(["rev-parse", "HEAD"], repo)).stdout.trim();
 }
 
-function scores(verdict = "GO") {
+async function feature({ repo }) {
+  await git(["checkout", "-q", "-b", "feature"], repo);
+  return commit(repo, "README.md", "feature\n", "Add the feature\n\nBody explains why.");
+}
+
+function envelope(verdict = "GO", extras = {}) {
   return {
-    scores: { mergeReadiness: verdict === "GO" ? 90 : 55, structuralRisk: verdict === "GO" ? 10 : 40, implementationQuality: 80, evidenceConfidence: 90, outcomeConfidence: 80 },
+    reviewComplete: true, independent: true, verdict, findings: [], unresolved: [], summary: "Reviewed",
+    scores: { mergeReadiness: 90, structuralRisk: 10, implementationQuality: 80, evidenceConfidence: 90, outcomeConfidence: 80 },
     scoreRationale: { mergeReadiness: "n", structuralRisk: "n", implementationQuality: "n", evidenceConfidence: "n", outcomeConfidence: "n" },
-    necessity: "necessary", simplerPath: "None found.", scopeDrift: "none", contractIntegrity: verdict === "GO" ? "sound" : "mixed", evidenceQuality: "strong"
+    necessity: "necessary", simplerPath: "None found.", scopeDrift: "none", contractIntegrity: "sound", evidenceQuality: "strong",
+    ...extras
   };
 }
 
-test("a next action is a sticky note on context and show", async () => {
-  const { repo, state } = await fixture();
-  await assert.rejects(run(["update", "outcome", "--next"], repo, state), /Specify --next/);
-  assert.match(await run(["update", "outcome", "--next", "Record CRR then commit"], repo, state), /Updated outcome/);
-  assert.match(await run(["context", "outcome"], repo, state), /Next: Record CRR then commit/);
-  assert.match(await run(["context", "outcome"], repo, state), /Reviews never require permission/);
-  assert.match(await run(["context", "outcome"], repo, state), /Product and domain questions go to the user/);
-  assert.match(await run(["context", "outcome"], repo, state), /do not infer them from schema or code/);
+const briefIds = (output) => Object.fromEntries([...output.matchAll(/^(\w+): brief (\w+)/gm)].map((match) => [match[1], match[2]]));
 
-  assert.match(await run(["show", "outcome"], repo, state), /Next: Record CRR then commit/);
-});
-
-test("crr briefs prefer a local native subagent", async () => {
-  const { repo, state } = await fixture();
-  await writeFile(path.join(repo, "README.md"), "review me\n");
-  await exec("git", ["add", "README.md"], { cwd: repo });
-  const crr = JSON.parse(await run(["review", "brief", "outcome", "--kind", "crr", "--role", "crr"], repo, state));
-  assert.equal(crr.delegation.role, "crr");
-  assert.equal(crr.delegation.kind, "crr");
-  assert.equal(crr.execution.mcp, "none");
-  assert.equal(crr.execution.route, "native");
-  assert.match(crr.execution.launch, /Prefer a local model/);
-  assert.match(crr.prompt, /delegationId=/);
-  assert.doesNotMatch(crr.prompt, /necessity=/);
-});
-
-test("mrr briefs seat each configured default model and isolate reviewers from MCP", async () => {
-  const { repo, state } = await fixture();
-  await featureBranch({ repo, state });
-  const deep = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "correctness"], repo, state));
-  const structural = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "design"], repo, state));
-  const fable = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "intent"], repo, state));
-  assert.equal(deep.delegation.model, "gpt-6-astra");
-  assert.deepEqual(deep.delegation.seatModels, ["gpt-6-astra", "gpt-5.6-sol"]);
-  assert.equal(structural.delegation.model, "grok-4.6");
-  assert.equal(fable.delegation.model, "claude-opus-5-5");
-  assert.equal(deep.execution.mcp, "none");
-  assert.match(deep.execution.launch, /codex exec -m gpt-6-astra/);
-  assert.match(deep.execution.launch, /--ignore-user-config/);
-  assert.match(deep.execution.launch, /--color never/);
-  assert.doesNotMatch(deep.execution.launch, /--ask-for-approval/);
-  assert.match(structural.execution.launch, /fr-cursor-review --model cursor-grok-4.6-high --print --output-format stream-json/);
-  assert.doesNotMatch(structural.execution.launch, /--force|--yolo|--mode ask|--approve-mcps/);
-  assert.match(fable.execution.launch, /--model claude-opus-5-5/);
-  assert.doesNotMatch(fable.execution.launch, /anthropic\.claude-fable-5/);
-  assert.match(fable.execution.launch, /git rev-parse HEAD/);
-  assert.match(fable.execution.launch, /git status --porcelain/);
-  assert.match(fable.execution.launch, /--strict-mcp-config/);
-  assert.match(fable.execution.launch, new RegExp(`Bash\\(git diff --no-ext-diff --no-textconv ${fable.delegation.baseHead} ${fable.delegation.head} --\\)`));
-  assert.doesNotMatch(fable.execution.launch, /Bash\(git diff \*\)/);
-  assert.doesNotMatch(fable.execution.launch, /claude-aws/);
-  assert.doesNotMatch(fable.execution.launch, /Bash\(git \*\)/);
-  assert.match(deep.prompt, /delegationId=/);
-  for (const brief of [deep, structural, fable]) assert.doesNotMatch(brief.prompt, /\bprovider\b/);
-  assert.match(deep.prompt, /Do not run fr, owner skills, or MCP servers/);
-  assert.equal(deep.inspection.command, `git diff --no-ext-diff --no-textconv ${deep.delegation.baseHead} ${deep.delegation.head} --`);
-  const sol = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "correctness", "--model", "gpt-5.6-sol"], repo, state));
-  assert.equal(sol.delegation.model, "gpt-5.6-sol");
-  assert.equal(sol.execution.intended, "gpt-6-astra");
-  assert.match(sol.execution.launch, /codex exec -m gpt-5.6-sol /);
-  await assert.rejects(run(["review", "brief", "outcome", "--kind", "mrr", "--role", "correctness", "--model", "gpt-5.6-terra"], repo, state), /gpt-5.6-terra is not a valid correctness model/);
-  const fable5 = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "intent", "--model", "claude-fable-5"], repo, state));
-  assert.equal(fable5.delegation.model, "claude-fable-5");
-  assert.match(fable5.execution.launch, /--model claude-fable-5 /);
-});
-
-test("worktree persona launches use the reviewed checkout instead of the configured project root", async () => {
-  const { root, repo, state } = await fixture();
-  const worktree = path.join(root, "review worktree");
-  await exec("git", ["worktree", "add", "-b", "feature", worktree], { cwd: repo });
-  const worktreeRoot = (await exec("git", ["rev-parse", "--show-toplevel"], { cwd: worktree })).stdout.trim();
-  await writeFile(path.join(worktree, "README.md"), "worktree change\n");
-  await exec("git", ["add", "README.md"], { cwd: worktree });
-  await exec("git", ["commit", "-m", "worktree feature"], { cwd: worktree });
-  await run(["update", "outcome", "--branch", "feature"], worktree, state);
-  const mainHead = (await exec("git", ["rev-parse", "HEAD"], { cwd: repo })).stdout.trim();
-  const deep = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "correctness"], worktree, state));
-  const fable = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "intent"], worktree, state));
-  assert.notEqual(deep.delegation.head, mainHead);
-  for (const brief of [deep, fable]) {
-    assert.ok(brief.execution.launch.includes(`cd "${worktreeRoot}"`), brief.execution.launch);
-    assert.ok(!brief.execution.launch.includes(`cd "${repo}"`), brief.execution.launch);
-  }
-});
-
-test("version identifies runtime source and revision independently of the current checkout", async () => {
-  const { repo, state } = await fixture();
-  const runtimeRoot = path.dirname(path.dirname(cli));
-  const revision = (await exec("git", ["rev-parse", "HEAD"], { cwd: runtimeRoot })).stdout.trim();
-  const { version } = JSON.parse(await readFile(path.join(runtimeRoot, "package.json"), "utf8"));
-  assert.equal(await run(["version"], repo, state), `Field Report ${version}\nRuntime source: ${runtimeRoot}\nGit revision: ${revision}\n`);
-});
-
-test("mrr native route isolates a fresh subagent", async () => {
-  const { repo, state } = await fixture();
-  await featureBranch({ repo, state });
-  const native = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "correctness", "--route", "native"], repo, state));
-  assert.equal(native.execution.route, "native");
-  assert.match(native.execution.launch, /fresh native gpt-6-astra subagent/);
-  assert.match(native.execution.launch, /no MCP servers; do not pass the owner conversation/);
-  const nativeFable = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "intent", "--route", "native"], repo, state));
-  assert.equal(nativeFable.execution.route, "native");
-  assert.match(nativeFable.execution.launch, /fresh native claude-opus-5-5 subagent/);
-});
-
-test("a seat rerun after a fix carries that seat's own open findings", async () => {
-  const { repo, state } = await fixture();
-  await featureBranch({ repo, state });
-  const structural = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "design"], repo, state));
-  await run(["review", "bind", "outcome", "--delegation", structural.delegation.id, "--task-id", "grok-run"], repo, state);
-  const review = {
-    reviewComplete: true, independent: true, delegationId: structural.delegation.id, reviewerTaskId: "grok-run",
-    claim: structural.delegation.claim, kind: "mrr", role: "design",
-    head: structural.delegation.head, baseHead: structural.delegation.baseHead,
-    provider: "cursor", model: "grok-4.6", route: "cli", verdict: "NO_GO", findings: ["Finding one"], unresolved: [],
-    summary: "Reviewed", ...scores("NO_GO")
-  };
-  const file = path.join(repo, "review.json");
-  await writeFile(file, `\`\`\`json\n${JSON.stringify(review)}\n\`\`\``);
-  assert.match(await run(["review", "record", "outcome", "--file", file], repo, state), /Assigned finding IDs: F1/);
-  const fable = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "intent"], repo, state));
-  assert.equal(fable.delegation.prior, undefined);
-  await writeFile(path.join(repo, "README.md"), "fixed\n");
-  await exec("git", ["commit", "-am", "fix"], { cwd: repo });
-  const rerun = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "design"], repo, state));
-  assert.deepEqual(rerun.delegation.prior, [{ id: "F1", text: "Finding one" }]);
-  assert.match(rerun.prompt, /This seat's open findings from an earlier head[\s\S]*- F1: Finding one/);
-  const deep = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "correctness"], repo, state));
-  assert.equal(deep.delegation.prior, undefined);
-});
-
-test("a completed review settles its seat on that head; fail and shopping are not escapes", async () => {
-  const { repo, state } = await fixture();
-  await featureBranch({ repo, state });
-  const unused = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "design"], repo, state));
-  const second = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "design"], repo, state));
-  assert.notEqual(unused.delegation.id, second.delegation.id);
-  await assert.rejects(run(["review", "fail", "outcome", "--delegation", unused.delegation.id, "--task-id", "never-started", "--reason", "no envelope"], repo, state), /does not record provider failure/);
-  await assert.rejects(run(["review", "brief", "outcome", "--kind", "mrr", "--role", "design", "--model", "gpt-6-astra"], repo, state), /gpt-6-astra is not a valid design model \(valid: grok-4\.6\)/);
-  await run(["review", "bind", "outcome", "--delegation", unused.delegation.id, "--task-id", "grok-run"], repo, state);
-  const review = {
-    reviewComplete: true, independent: true, delegationId: unused.delegation.id, reviewerTaskId: "grok-run",
-    claim: unused.delegation.claim, kind: "mrr", role: "design",
-    head: unused.delegation.head, baseHead: unused.delegation.baseHead,
-    provider: "cursor", model: "grok-4.6", route: "cli", verdict: "NO_GO", findings: ["Unsound boundary"], unresolved: [],
-    summary: "Reviewed", ...scores("NO_GO")
-  };
-  const file = path.join(repo, "review.json");
-  await writeFile(file, JSON.stringify(review));
-  await run(["review", "record", "outcome", "--file", file], repo, state);
-  await assert.rejects(run(["review", "brief", "outcome", "--kind", "mrr", "--role", "design", "--model", "grok-4.6-high"], repo, state), /already reviewed this head \(NO_GO\)/);
-  await assert.rejects(run(["gate", "open", "outcome"], repo, state), /design NO_GO on this head/);
-  const status = await run(["review", "status", "outcome", "--kind", "mrr"], repo, state);
-  assert.match(status, /BLOCKED/);
-  assert.match(status, /F1: Unsound boundary/);
-});
-
-const mrrModels = {
-  "correctness": { model: "gpt-6-astra", provider: "openai" },
-  "design": { model: "grok-4.6", provider: "cursor" },
-  "intent": { model: "claude-opus-5-5", provider: "anthropic" }
-};
-
-async function recordMrrLane(repo, state, role, taskId, stream = "outcome") {
-  const brief = JSON.parse(await run(["review", "brief", stream, "--kind", "mrr", "--role", role], repo, state));
-  await run(["review", "bind", stream, "--delegation", brief.delegation.id, "--task-id", taskId], repo, state);
-  const seated = mrrModels[role];
-  const review = {
-    reviewComplete: true, independent: true, delegationId: brief.delegation.id, reviewerTaskId: taskId,
-    claim: brief.delegation.claim, kind: "mrr", role,
-    head: brief.delegation.head, baseHead: brief.delegation.baseHead,
-    provider: seated.provider, model: brief.delegation.model, route: "cli",
-    verdict: "GO", findings: [], unresolved: [],
-    summary: "Complete adversarial review", ...scores("GO")
-  };
-  const file = path.join(state, `${taskId}.json`);
-  await writeFile(file, JSON.stringify(review));
-  await run(["review", "record", stream, "--file", file], repo, state);
-  return brief;
+async function recordMrr(ctx, briefId, value) {
+  const file = path.join(ctx.root, `${briefId}.json`);
+  await writeFile(file, JSON.stringify(value));
+  return fr(["mrr", "--record", file, "--brief", briefId], ctx.repo, ctx.state);
 }
 
-test("the user's acceptance of a finding unblocks its seat and is printed", async () => {
-  const { repo, state } = await fixture();
-  await featureBranch({ repo, state });
-  const brief = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "design"], repo, state));
-  await run(["review", "bind", "outcome", "--delegation", brief.delegation.id, "--task-id", "grok-run"], repo, state);
-  const file = path.join(state, "grok.json");
-  await writeFile(file, JSON.stringify({
-    reviewComplete: true, independent: true, delegationId: brief.delegation.id, provider: "cursor", verdict: "NO_GO",
-    findings: ["Unlikely edge that fails safe"], unresolved: [], questions: ["Should the edge be handled at all?"], summary: "Reviewed", ...scores("NO_GO")
-  }));
-  await run(["review", "record", "outcome", "--file", file], repo, state);
-  await recordMrrLane(repo, state, "correctness", "sol-run");
-  await recordMrrLane(repo, state, "intent", "fable-run");
-  await assert.rejects(run(["gate", "open", "outcome"], repo, state), /F1: Unlikely edge/);
-  assert.match(await run(["review", "status", "outcome", "--kind", "mrr"], repo, state), /Questions for the user: Should the edge be handled at all\?/);
-  await assert.rejects(run(["review", "accept", "outcome", "--finding", "F9", "--reason", "x"], repo, state), /Unknown MRR finding: F9/);
-  await assert.rejects(run(["review", "accept", "outcome", "--finding", "F1"], repo, state), /Specify --reason/);
-  await assert.rejects(run(["review", "accept", "outcome", "--finding", "F1", "--reason", "Fails safe; not worth a fix"], repo, state), /Specify --actor/);
-  await assert.rejects(run(["review", "accept", "outcome", "--finding", "F1", "--reason", "Fails safe; not worth a fix", "--actor"], repo, state), /Specify --actor/);
-  await assert.rejects(run(["review", "accept", "outcome", "--finding", "F1", "--reason", "--actor", "user"], repo, state), /Specify --reason/);
-  assert.match(await run(["review", "accept", "outcome", "--finding", "F1", "--reason", "Fails safe; not worth a fix", "--actor", "user"], repo, state), /Recorded acceptance of F1 \(design\) by user/);
-  const open = await run(["gate", "open", "outcome"], repo, state);
-  assert.match(open, /READY/);
-  assert.match(open, /design F1 accepted by user: Fails safe; not worth a fix/);
+test("a repository registers once, worktrees included, and other checkouts are not projects", async () => {
+  const ctx = await fixture();
+  const worktree = path.join(ctx.root, "wt");
+  await git(["worktree", "add", "-q", "-b", "wt", worktree], ctx.repo);
+  assert.match(await frFails(["project", "add", "again", "--repo", worktree], ctx.repo, ctx.state), /already registered as project sample/);
+  assert.match(await fr(["project", "list"], ctx.repo, ctx.state), /^sample\tmain\t.*\ttodos:github\tplans:repo$/m);
+  const elsewhere = await mkdtemp(path.join(os.tmpdir(), "fr-other-"));
+  await git(["init", "-q", elsewhere]);
+  assert.match(await frFails(["status"], elsewhere, ctx.state), /No Field Report project matches this checkout/);
+  assert.match(await fr(["status"], worktree, ctx.state), /^sample wt at/m, "a worktree belongs to its repository's project");
 });
 
-test("user decisions travel with every review brief", async () => {
-  const { repo, state } = await fixture();
-  await featureBranch({ repo, state });
-  assert.match(await run(["decide", "outcome", "Three labs is only a default"], repo, state), /Recorded decision 1/);
-  await assert.rejects(run(["decide", "outcome"], repo, state), /Specify the decision text/);
-  const brief = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "intent"], repo, state));
-  assert.match(brief.prompt, /User decisions\. These are settled product choices; do not re-litigate them:\n- Three labs is only a default/);
-  assert.match(await run(["context", "outcome"], repo, state), /Decisions: Three labs is only a default/);
+test("CRR briefs the staged tree, records against it, and never touches the MRR gate", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  assert.match(await frFails(["crr"], ctx.repo, ctx.state), /needs a staged diff/);
+  await writeFile(path.join(ctx.repo, "README.md"), "staged\n");
+  await git(["add", "README.md"], ctx.repo);
+  const tree = (await git(["write-tree"], ctx.repo)).stdout.trim();
+  const output = await fr(["crr"], ctx.repo, ctx.state);
+  assert.match(output, new RegExp(`CRR of the staged tree ${tree.slice(0, 12)} on feature`));
+  const { crr: id } = briefIds(output);
+  const prompt = await readFile(path.join(ctx.state, "briefs", `${id}.md`), "utf8");
+  assert.match(prompt, new RegExp(`git diff --no-ext-diff --no-textconv \\w{40} ${tree} --`));
+  assert.match(prompt, /ask whether it should exist before asking whether it is built correctly/);
+  const file = path.join(ctx.root, "crr.json");
+  await writeFile(file, JSON.stringify({ type: "result", subtype: "success", is_error: false, result: JSON.stringify(envelope("NO_GO", { findings: ["Gap the author should fix"] })) }));
+  assert.match(await frFails(["crr", "--record", file], ctx.repo, ctx.state), /requires a model id; pass --model/);
+  assert.match(await fr(["crr", "--record", file, "--model", "any-local-model"], ctx.repo, ctx.state), /Recorded crr NO_GO by any-local-model/);
+  assert.match(await frFails(["crr", "--record", file, "--brief", id, "--model", "x"], ctx.repo, ctx.state), /already recorded/);
+  const status = await fr(["status"], ctx.repo, ctx.state);
+  assert.match(status, new RegExp(`CRR: NO_GO by any-local-model on staged tree ${tree.slice(0, 12)}.*Gap the author should fix`));
+  assert.match(status, /MRR: BLOCKED\n- missing correctness review\n- missing design review\n- missing intent review/);
+  assert.doesNotMatch(status, /missing crr/);
 });
 
-test("later commits carry earlier seat reviews forward and print the unreviewed delta", async () => {
-  const { repo, state } = await fixture();
-  await featureBranch({ repo, state });
-  await recordMrrLane(repo, state, "correctness", "sol-run");
-  await recordMrrLane(repo, state, "design", "grok-run");
-  await recordMrrLane(repo, state, "intent", "fable-run");
-  const ready = await run(["context", "outcome"], repo, state);
-  assert.match(ready, /MRR: READY on this HEAD\n/);
-  assert.match(ready, /readiness 90%/);
-  await writeFile(path.join(repo, "README.md"), "churn\n");
-  await exec("git", ["commit", "-am", "churn"], { cwd: repo });
-  const carried = await run(["context", "outcome"], repo, state);
-  assert.match(carried, /MRR: READY \(carried; not reviewed on this HEAD by: correctness, design, intent\); correctness: GO at [0-9a-f]{12} carried; [0-9a-f]{12}\.\.[0-9a-f]{12} not reviewed by this seat/);
-  assert.match(carried, /not this HEAD/);
-  assert.match(await run(["gate", "open", "outcome"], repo, state), /open gate at [0-9a-f]{12}: READY \(carried; not reviewed on this HEAD by: correctness/);
-  await assert.rejects(run(["gate", "bots", "outcome"], repo, state), /GitHub lookup failed:/);
+test("MRR briefs every seat; the intent seat carries commits, notes, the plan, and decisions", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  assert.match(await fr(["decide", "Removing", "a", "project", "deletes", "its", "history"], ctx.repo, ctx.state), /Recorded a decision on feature/);
+  const plan = path.join(ctx.root, "plan.md");
+  await writeFile(path.join(plan), "# Plan\nArc one ships the CLI.\n");
+  const output = await fr(["mrr", "--notes", "Only the CLI changes", "--brr", plan], ctx.repo, ctx.state);
+  const ids = briefIds(output);
+  assert.deepEqual(Object.keys(ids), ["correctness", "design", "intent"]);
+  assert.equal((output.match(/^  launch: /gm) || []).length, 3);
+  const intent = await readFile(path.join(ctx.state, "briefs", `${ids.intent}.md`), "utf8");
+  for (const expected of [/Commit messages:\n- \w+ Add the feature\n  Body explains why\./, /Author's notes:\nOnly the CLI changes/, /Arc one ships the CLI/, /- Removing a project deletes its history/, new RegExp(`briefId="${ids.intent}"`)]) assert.match(intent, expected);
+  const design = await readFile(path.join(ctx.state, "briefs", `${ids.design}.md`), "utf8");
+  assert.match(design, /- Removing a project deletes its history/);
+  assert.doesNotMatch(design, /Commit messages|Author's notes/);
+  assert.match(await frFails(["mrr", "--model", "x"], ctx.repo, ctx.state), /add --seat/);
+  assert.match(await frFails(["mrr", "--seat", "design", "--model", "not-listed"], ctx.repo, ctx.state), /not a design model/);
 });
 
-test("raw review recording preserves source and limitations without owner identity repair", async () => {
-  const { root, repo, state } = await fixture();
-  await featureBranch({ repo, state });
-  const brief = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "intent"], repo, state));
-  const d = brief.delegation;
-  await run(["review", "bind", "outcome", "--delegation", d.id, "--task-id", "original-fable-run"], repo, state);
-  const replacement = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "intent"], repo, state));
-  await assert.rejects(run(["review", "bind", "outcome", "--delegation", replacement.delegation.id, "--task-id", "original-fable-run"], repo, state), /already bound/);
-  const file = path.join(root, "original.json");
-  const raw = { reviewComplete: true, independent: true, provider: "anthropic", verdict: "NO_GO",
-    findings: [], unresolved: ["Cannot mechanically inspect base-to-head diff"], summary: "Review is limited", ...scores("NO_GO") };
-  const source = JSON.stringify({ subtype: "success", is_error: false, result: `\`\`\`json\n${JSON.stringify(raw)}\n\`\`\`` });
-  await writeFile(file, source);
-  await run(["review", "record", "outcome", "--delegation", d.id, "--file", file], repo, state);
-  const [recorded] = await createStore(state).reviews("outcome");
-  assert.equal(recorded.sourceText, source);
-  assert.equal(recorded.delegationId, d.id);
-  assert.equal(recorded.reviewerTaskId, "original-fable-run");
-  assert.equal(recorded.verdict, "NO_GO");
-  assert.deepEqual(recorded.unresolved, raw.unresolved);
-  await assert.rejects(run(["gate", "open", "outcome"], repo, state), /intent NO_GO on this head/);
+test("recording settles a seat once per head; a user's acceptance or a newer head clears a NO_GO", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  const ids = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
+  const ambiguous = path.join(ctx.root, "plain.json");
+  await writeFile(ambiguous, JSON.stringify(envelope()));
+  assert.match(await frFails(["mrr", "--record", ambiguous], ctx.repo, ctx.state), /Several MRR briefs are open.*pass --brief/);
+  assert.match(await fr(["mrr", "--record", ambiguous, "--seat", "correctness"], ctx.repo, ctx.state), /Recorded correctness GO/);
+  await recordMrr(ctx, ids.design, { ...envelope(), briefId: ids.design });
+  assert.match(await recordMrr(ctx, ids.intent, envelope("NO_GO", { findings: ["Unlikely edge"], questions: ["Keep history on removal?"] })), /Finding IDs: F1\./);
+  assert.match(await frFails(["mrr", "--seat", "intent"], ctx.repo, ctx.state), /intent already reviewed this head \(NO_GO\)/);
+  assert.match(await frFails(["mrr"], ctx.repo, ctx.state), /Every seat already reviewed/);
+  const blocked = await frFails(["gate", "open"], ctx.repo, ctx.state);
+  assert.match(blocked, /open gate at \w+: BLOCKED\n- intent NO_GO on this head.*F1: Unlikely edge/);
+  assert.match(blocked, /intent asks the user: Keep history on removal\?/);
+  assert.match(await frFails(["accept", "--finding", "F1", "--reason", "Fails safe"], ctx.repo, ctx.state), /Specify --actor/);
+  assert.match(await frFails(["accept", "--finding", "F9", "--reason", "x", "--actor", "user"], ctx.repo, ctx.state), /Unknown MRR finding/);
+  await fr(["accept", "--finding", "F1", "--reason", "Fails safe", "--actor", "user"], ctx.repo, ctx.state);
+  const ready = await fr(["gate", "open"], ctx.repo, ctx.state);
+  assert.match(ready, /READY on this HEAD/);
+  assert.match(ready, /intent F1 accepted by user: Fails safe/);
+
+  // A newer commit carries the GOs; fr mrr --seat reruns one seat with its own open findings.
+  await commit(ctx.repo, "next.txt", "next\n", "Follow-up");
+  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY \(carried; not reviewed on this HEAD by: correctness, design, intent\)/);
+  await writeFile(path.join(ctx.repo, "dirty.txt"), "x\n");
+  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /BLOCKED\n- checkout has uncommitted changes/);
 });
 
-test("record refuses conflicting provenance, pass, and lossy evidence instead of manufacturing GO", async () => {
-  const { root, repo, state } = await fixture();
-  await featureBranch({ repo, state });
-  const { delegation: d } = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "correctness"], repo, state));
-  await run(["review", "bind", "outcome", "--delegation", d.id, "--task-id", "original-astra"], repo, state);
-  const file = path.join(root, "output.json");
-  const raw = { reviewComplete: true, independent: true, provider: "openai", verdict: "GO", findings: [], unresolved: [], summary: "Reviewed", ...scores() };
-  for (const extra of [
-    { delegationId: "unknown", reviewerTaskId: "original-astra" },
-    { head: "f".repeat(40) }, { reviewerTaskId: "replacement-task" },
-    { verdict: "pass", summary: "Could not inspect diff" },
-    { unresolved: [{ limitation: "Could not inspect diff" }] },
-    { findings: [{ text: "Looks fine", caveat: "Could not inspect diff" }] }
-  ]) {
-    await writeFile(file, JSON.stringify({ ...raw, ...extra }));
-    await assert.rejects(run(["review", "record", "outcome", "--delegation", d.id, "--file", file], repo, state));
-  }
-  await writeFile(file, JSON.stringify({ ...raw, delegationId: "unknown", reviewerTaskId: "original-astra" }));
-  await assert.rejects(run(["review", "record", "outcome", "--file", file], repo, state));
-  assert.deepEqual(await createStore(state).reviews("outcome"), []);
-  // The unedited substantive result needs no duplicated routing identity.
-  await writeFile(file, JSON.stringify(raw));
-  await run(["review", "record", "outcome", "--delegation", d.id, "--file", file], repo, state);
-  assert.equal((await createStore(state).reviews("outcome"))[0].verdict, "GO");
+test("a seat rerun after a fix verifies that seat's own open findings", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  const ids = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
+  await recordMrr(ctx, ids.correctness, envelope("NO_GO", { findings: ["Real bug"] }));
+  await commit(ctx.repo, "fix.txt", "fix\n", "Fix the bug");
+  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /correctness NO_GO at \w+; rerun this seat after the fix: F1: Real bug/);
+  const rerun = briefIds(await fr(["mrr", "--seat", "correctness"], ctx.repo, ctx.state));
+  assert.match(await readFile(path.join(ctx.state, "briefs", `${rerun.correctness}.md`), "utf8"), /open findings from an earlier head[\s\S]*- F1: Real bug/);
 });
 
-test("project add takes a todo service and plan home", async () => {
-  const { repo, state } = await fixture();
-  const other = await mkdtemp(path.join(os.tmpdir(), "fr-cli-add-"));
-  await run(["project", "add", "linear-sample", "--label", "Linear", "--repo", other, "--todos", "linear", "--todos-reference", "ENG"], repo, state);
-  assert.match(await run(["project", "list"], repo, state), /^linear-sample\tmain\t.*\ttodos:linear:ENG\tplans:repo$/m);
-  assert.match(await run(["project", "list"], repo, state), /^sample\tmain\t.*\ttodos:github\tplans:repo$/m);
-  await assert.rejects(run(["project", "add", "broken", "--label", "Broken", "--repo", other, "--plans", "repo", "--plans-reference", "x"], repo, state), /takes no reference/);
-});
+test("review state is keyed to the branch, and a reused branch name starts fresh after a merge", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  const ids = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
+  for (const role of ["correctness", "design", "intent"]) await recordMrr(ctx, ids[role], envelope());
+  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY on this HEAD/);
+  await git(["checkout", "-q", "-b", "other", "main"], ctx.repo);
+  await commit(ctx.repo, "other.txt", "other\n", "Other work");
+  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /missing correctness review/);
 
+  // Merge feature into main, then reuse the branch name for new work.
+  await git(["checkout", "-q", "main"], ctx.repo);
+  await git(["merge", "-q", "--ff-only", "feature"], ctx.repo);
+  await git(["push", "-q", "origin", "main"], ctx.repo);
+  await git(["fetch", "-q", "origin"], ctx.repo);
+  await git(["branch", "-q", "-D", "feature"], ctx.repo);
+  await git(["checkout", "-q", "-b", "feature"], ctx.repo);
+  await commit(ctx.repo, "again.txt", "again\n", "New work on a reused name");
+  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /missing correctness review/);
+});

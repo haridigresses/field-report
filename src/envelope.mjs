@@ -39,6 +39,12 @@ function successfulCursorResult(value) {
   return undefined;
 }
 
+// agy --output-format json: {"status":"SUCCESS","response":"<reply text>"}.
+function successfulAgyResult(value) {
+  if (!isObject(value) || value.status !== "SUCCESS" || typeof value.response !== "string") return undefined;
+  return value.response.trim() ? parseObject(value.response) : undefined;
+}
+
 function cursorStreamResult(text) {
   let last;
   for (const line of String(text).split(/\n/)) {
@@ -63,31 +69,17 @@ function stringList(value, field) {
 export function parseEnvelope(text) {
   const value = parseObject(text) || cursorStreamResult(text);
   if (!value) throw new Error("Review file must contain a JSON object");
-  return successfulClaudeResult(value) || successfulCursorResult(value) || value;
+  return successfulClaudeResult(value) || successfulCursorResult(value) || successfulAgyResult(value) || value;
 }
 
-export function normalizeReview(input, delegation, binding) {
-  if (!isObject(input) || !delegation) return input;
+// Identity echoed by the reviewer must match the brief it answers.
+export function normalizeReview(input, brief) {
+  if (!isObject(input)) return input;
   const next = { ...input };
-  const identity = {
-    delegationId: delegation.id,
-    kind: delegation.kind,
-    role: delegation.role,
-    claim: delegation.claim,
-    head: delegation.head,
-    baseHead: delegation.baseHead,
-    model: delegation.model,
-    route: delegation.route,
-    ...(delegation.kind === "crr" ? { tree: delegation.tree } : {}),
-    ...(binding?.taskId ? { reviewerTaskId: binding.taskId } : {})
-  };
+  const identity = { briefId: brief.id, kind: brief.kind, role: brief.role, head: brief.head, baseHead: brief.baseHead, ...(brief.tree ? { tree: brief.tree } : {}) };
   for (const [key, value] of Object.entries(identity)) {
-    if (Object.hasOwn(next, key) && next[key] !== value) throw new Error(`Review ${key} conflicts with its delegation binding`);
-    next[key] = value;
+    if (next[key] != null && next[key] !== value) throw new Error(`Review ${key} ${JSON.stringify(next[key])} conflicts with brief ${brief.id} (${value})`);
   }
-  delete next.legacy;
-  if (Object.hasOwn(next, "findings")) next.findings = stringList(next.findings, "findings");
-  if (Object.hasOwn(next, "unresolved")) next.unresolved = stringList(next.unresolved, "unresolved");
-  if (Object.hasOwn(next, "questions")) next.questions = stringList(next.questions, "questions");
+  for (const field of ["findings", "unresolved", "questions"]) if (Object.hasOwn(next, field)) next[field] = stringList(next[field], field);
   return next;
 }

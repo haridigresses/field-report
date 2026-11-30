@@ -7,9 +7,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 import { EXAMPLE_SEATS } from "./support/seats.mjs";
-import { evaluateGate, seatingFor, validateReview } from "../src/policy.mjs";
 import { parseSeatConfig, seatConfig, seatFor, useSeatConfig } from "../src/seats.mjs";
-import { createStore } from "../src/store.mjs";
 
 const exec = promisify(execFile);
 const cli = path.resolve("bin/fr.mjs");
@@ -48,37 +46,6 @@ test("plans in the config file fail with a pointer to per-project plan homes", (
   assert.throws(() => parseSeatConfig({ ...clone(), plans: { home: "ref" } }), /plans moved to each project; .*fr project update <id> --plans/);
 });
 
-test("any model, from any lab, can fill any seat the config lists it in", () => {
-  const sameEverywhere = { schemaVersion: 1, seats: Object.fromEntries(["correctness", "design", "intent"].map((role) => [role, neon])) };
-  try {
-    useSeatConfig(sameEverywhere);
-    for (const role of ["correctness", "design", "intent"]) assert.equal(seatingFor(role, "gemini-4-neon-xhigh").model, "gemini-4-neon");
-    assert.throws(() => seatingFor("design", "grok-4.6"), /not a valid design model/);
-  } finally { useSeatConfig(null); }
-});
-
-test("editing the config later does not reinterpret recorded reviews", () => {
-  const head = "a".repeat(40), baseHead = "b".repeat(40), claim = "Ship it";
-  const brief = (role) => ({ id: crypto.randomUUID(), event: "created", type: "review", kind: "mrr", role, claim, claimRevision: 1, head, baseHead, model: seatingFor(role).model, seatModels: seatingFor(role).seatModels, route: "cli", ownerTaskIdAtBrief: "owner" });
-  const envelope = (delegation, reviewerTaskId) => validateReview({
-    reviewComplete: true, independent: true, verdict: "GO", kind: "mrr", role: delegation.role, delegationId: delegation.id, claim, reviewerTaskId, head, baseHead, model: delegation.model, route: "cli",
-    findings: [], unresolved: [], summary: "Clean.",
-    scores: { mergeReadiness: 90, structuralRisk: 10, implementationQuality: 80, evidenceConfidence: 90, outcomeConfidence: 80 },
-    scoreRationale: { mergeReadiness: "n", structuralRisk: "n", implementationQuality: "n", evidenceConfidence: "n", outcomeConfidence: "n" },
-    necessity: "necessary", simplerPath: "None found.", scopeDrift: "none", contractIntegrity: "sound", evidenceQuality: "strong"
-  }, delegation);
-  const delegations = ["correctness", "design", "intent"].map(brief);
-  const pending = brief("design");
-  const reviews = delegations.map((delegation, index) => envelope(delegation, `run-${index}`));
-  const args = { kind: "mrr", target: { head, baseHead }, workstream: { claim, claimRevision: 1, ownerTaskId: "owner" }, reviews, delegations };
-  assert.equal(evaluateGate(args).ready, true);
-  try {
-    useSeatConfig(withNeon());
-    assert.equal(evaluateGate(args).ready, true, "a Grok GO briefed before Grok left the config still counts");
-    assert.equal(envelope(pending, "late-grok").model, "grok-4.6", "a Grok brief issued before the edit still records");
-  } finally { useSeatConfig(null); }
-});
-
 test("a missing config file explains how to create one", () => {
   const previous = process.env.FIELD_REPORT_CONFIG;
   try {
@@ -88,37 +55,3 @@ test("a missing config file explains how to create one", () => {
   } finally { process.env.FIELD_REPORT_CONFIG = previous; useSeatConfig(null); }
 });
 
-test("fr seats prints the resolved panel, and briefs follow the config", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "fr-seats-cli-"));
-  const repo = path.join(root, "repo"), origin = path.join(root, "origin.git"), state = path.join(root, "state"), seats = path.join(root, "config.json");
-  await writeFile(seats, JSON.stringify(clone()));
-  const env = { ...process.env, FIELD_REPORT_STATE_ROOT: state, FIELD_REPORT_CONFIG: seats };
-  delete env.CODEX_THREAD_ID;
-  const run = async (args) => (await exec(process.execPath, [cli, ...args], { cwd: repo, env })).stdout;
-  await exec("git", ["init", "-b", "main", repo]);
-  for (const [key, value] of [["user.email", "fr-test@example.invalid"], ["user.name", "Field Report Test"]]) await exec("git", ["config", key, value], { cwd: repo });
-  await writeFile(path.join(repo, "README.md"), "test\n");
-  await exec("git", ["add", "README.md"], { cwd: repo });
-  await exec("git", ["commit", "-m", "initial"], { cwd: repo });
-  await exec("git", ["clone", "--bare", repo, origin]);
-  await exec("git", ["remote", "add", "origin", origin], { cwd: repo });
-  await exec("git", ["fetch", "origin"], { cwd: repo });
-  await exec("git", ["checkout", "-b", "feature"], { cwd: repo });
-  await writeFile(path.join(repo, "README.md"), "feature\n");
-  await exec("git", ["commit", "-am", "feature"], { cwd: repo });
-  await run(["project", "add", "sample", "--label", "Sample", "--repo", repo]);
-  await run(["create", "outcome", "--project", "sample", "--title", "Outcome", "--outcome", "Ship it", "--branch", "feature", "--owner-task", "owner-1"]);
-  const machine = await run(["seats"]);
-  assert.match(machine, new RegExp(`Config: ${seats}`));
-  assert.match(machine, /design:\n  default: grok-4\.6 via cursor \(cursor-grok-4\.6-high\)/);
-  assert.match(machine, /intent:\n  default: claude-opus-5-5 via claude\n  also valid: claude-fable-5-1 via claude/);
-  await writeFile(seats, JSON.stringify(withNeon()));
-  const brief = JSON.parse(await run(["review", "brief", "outcome", "--kind", "mrr", "--role", "design"]));
-  assert.deepEqual([brief.delegation.model, brief.delegation.seatModels], ["gemini-4-neon", ["gemini-4-neon"]]);
-  assert.equal(brief.execution.launch, "fr-cursor-review --model gemini-4-neon-high --print --output-format stream-json --sandbox enabled --trust < <prompt>");
-  await writeFile(path.join(repo, "README.md"), "staged\n");
-  await exec("git", ["add", "README.md"], { cwd: repo });
-  const before = (await createStore(state).delegations("outcome")).length;
-  await assert.rejects(run(["review", "brief", "outcome", "--kind", "crr", "--role", "crr", "--model", "unlisted-model", "--route", "cli"]), /unlisted-model has no launcher in .*config\.json\. List it in a seat's models there, or use --route native/);
-  assert.equal((await createStore(state).delegations("outcome")).length, before, "a launch that cannot resolve writes no brief");
-});
