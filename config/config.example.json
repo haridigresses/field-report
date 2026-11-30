@@ -11,13 +11,13 @@
       "launch": "cd {repo} && fr-cursor-review --model cursor-grok-4.6-high --print --output-format text --sandbox disabled --trust < {prompt} > {output}"
     },
     "claude-opus-5-5": {
-      "launch": "cd {repo} && claude --print --permission-mode dontAsk --allowedTools \"Read,Grep,Glob,Bash({diff})\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model {model} < {prompt} > {output}"
+      "launch": "cd {repo} && claude --print --permission-mode dontAsk --allowedTools \"Read,Grep,Glob\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model {model} < {prompt} > {output}"
     },
     "claude-fable-5-1": {
-      "launch": "cd {repo} && claude --print --permission-mode dontAsk --allowedTools \"Read,Grep,Glob,Bash({diff})\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model {model} < {prompt} > {output}"
+      "launch": "cd {repo} && claude --print --permission-mode dontAsk --allowedTools \"Read,Grep,Glob\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model {model} < {prompt} > {output}"
     },
     "claude-fable-5": {
-      "launch": "cd {repo} && claude --print --permission-mode dontAsk --allowedTools \"Read,Grep,Glob,Bash({diff})\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model {model} < {prompt} > {output}"
+      "launch": "cd {repo} && claude --print --permission-mode dontAsk --allowedTools \"Read,Grep,Glob\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model {model} < {prompt} > {output}"
     },
     "gemini-4-neon": {
       "launch": "cd {repo} && agy --disable-slash-commands --model gemini-4-neon-high --settings '{\"permissions\": {\"allow\": [\"command(git diff *)\", \"command(git show *)\", \"command(git log *)\", \"command(git status*)\", \"command(git ls-files*)\", \"command(cat *)\", \"command(head *)\", \"command(tail *)\", \"command(wc *)\", \"command(grep *)\", \"command(rg *)\", \"command(ls*)\"], \"deny\": [\"write_file(*)\", \"edit_file(*)\", \"mcp(*)\"]}}' -p \"$(cat {prompt})\" > {output}"

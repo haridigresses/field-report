@@ -63,6 +63,12 @@ export function inspectCommand(target) {
   return `git diff --no-ext-diff --no-textconv ${target.baseHead} ${target.tree || target.head} --`;
 }
 
+// The exact change under review, as text for the brief.
+export async function diffText(target) {
+  try { return (await exec("git", ["diff", "--no-ext-diff", "--no-textconv", "--find-renames", target.baseHead, target.tree || target.head, "--"], { cwd: target.repoRoot, timeout: 60_000, maxBuffer: 256 * 1024 * 1024 })).stdout; }
+  catch (error) { throw new Error(error.stderr?.trim() || error.message); }
+}
+
 export async function diffInventory(target) {
   const output = await run("git", ["diff", "--numstat", "--no-ext-diff", "--no-textconv", "--find-renames", target.baseHead, target.tree || target.head, "--"], target.repoRoot);
   let additions = 0;

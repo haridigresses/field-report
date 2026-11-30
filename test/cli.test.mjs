@@ -89,7 +89,9 @@ test("CRR briefs the staged tree, records against it, and never touches the MRR 
   const { crr: id } = briefIds(output);
   assert.doesNotMatch(output, /launch:/, "CRR without --model leaves the launch to the agent");
   const prompt = await readFile(path.join(ctx.state, "briefs", `${id}.md`), "utf8");
-  assert.match(prompt, new RegExp(`git diff --no-ext-diff --no-textconv \\w{40} ${tree} --`));
+  assert.match(prompt, /You don't need to run git/);
+  assert.match(prompt, /```diff\ndiff --git a\/README\.md b\/README\.md\n[\s\S]*-feature\n\+staged\n```/, "the staged change, HEAD..tree, is in the brief");
+  assert.doesNotMatch(prompt, /git diff --no-ext-diff/);
   assert.match(prompt, /ask whether it should exist before asking whether it is built correctly/);
   const file = path.join(ctx.root, "crr.json");
   await writeFile(file, `Reviewed the staged tree.\n\n${JSON.stringify(envelope("NO_GO", { findings: ["Gap the author should fix"] }))}\n`);
@@ -101,7 +103,7 @@ test("CRR briefs the staged tree, records against it, and never touches the MRR 
   assert.match(status, /MRR: BLOCKED\n- missing correctness review\n- missing design review\n- missing intent review/);
   assert.doesNotMatch(status, /missing crr/);
   const configured = await fr(["crr", "--model", "claude-opus-5-5"], ctx.repo, ctx.state);
-  assert.match(configured, new RegExp(`launch: cd '.*' && claude --print .*Bash\\(git diff --no-ext-diff --no-textconv \\w{40} ${tree} --\\)`));
+  assert.match(configured, /launch: cd '.*' && claude --print .*--allowedTools "Read,Grep,Glob" /);
 });
 
 test("MRR briefs every seat; the intent seat carries commits, notes, the plan, and decisions", async () => {
@@ -114,9 +116,10 @@ test("MRR briefs every seat; the intent seat carries commits, notes, the plan, a
   const ids = briefIds(output);
   assert.deepEqual(Object.keys(ids), ["correctness", "design", "intent"]);
   assert.equal((output.match(/^  launch: /gm) || []).length, 3);
-  assert.match(output, new RegExp(`launch: cd '[^']+' && claude --print .*Bash\\(git diff --no-ext-diff --no-textconv \\w{40} \\w{40} --\\).* < '[^']+${ids.intent}\\.md' > '[^']+${ids.intent}\\.out'`));
+  assert.match(output, new RegExp(`launch: cd '[^']+' && claude --print .*--allowedTools "Read,Grep,Glob" .* < '[^']+${ids.intent}\\.md' > '[^']+${ids.intent}\\.out'`));
   assert.match(output, /other correctness models, if this one cannot start: gpt-5\.6-sol/);
   const intent = await readFile(path.join(ctx.state, "briefs", `${ids.intent}.md`), "utf8");
+  assert.match(intent, /```diff\ndiff --git a\/README\.md b\/README\.md\n[\s\S]*-test\n\+feature\n```/, "MRR carries base..head");
   for (const expected of [/Commit messages:\n- \w+ Add the feature\n  Body explains why\./, /Author's notes:\nOnly the CLI changes/, /Arc one ships the CLI/, /- Removing a project deletes its history/, new RegExp(`briefId="${ids.intent}"`)]) assert.match(intent, expected);
   const design = await readFile(path.join(ctx.state, "briefs", `${ids.design}.md`), "utf8");
   assert.match(design, /- Removing a project deletes its history/);
@@ -237,3 +240,22 @@ test("briefing a seat or a staged tree again reuses its open brief", async () =>
   await git(["add", "README.md"], ctx.repo);
   assert.match(await frFails(["crr", "--record", file, "--model", "m"], ctx.repo, ctx.state), /No unrecorded crr brief for feature at \w+ with staged tree \w+/);
 });
+
+test("an oversized diff is left out of the brief in favor of the git command, and a refresh rebuilds the diff", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  const id = briefIds(await fr(["mrr", "--seat", "design"], ctx.repo, ctx.state)).design;
+  const prompt = path.join(ctx.state, "briefs", `${id}.md`);
+  await writeFile(prompt, "stale\n");
+  await fr(["mrr", "--seat", "design"], ctx.repo, ctx.state);
+  assert.match(await readFile(prompt, "utf8"), /```diff\ndiff --git a\/README\.md/, "reusing the brief rewrites its diff");
+
+  await commit(ctx.repo, "big.txt", `${"x".repeat(99)}\n`.repeat(5000), "Add a large file");
+  const output = await fr(["mrr", "--seat", "design"], ctx.repo, ctx.state);
+  assert.match(output, /diff: too large to embed \(\d+ KB\); the prompt gives the git diff command instead/);
+  const big = await readFile(path.join(ctx.state, "briefs", `${briefIds(output).design}.md`), "utf8");
+  assert.match(big, /The diff is too large to include here\. Inspect it with this read-only command:\ngit diff --no-ext-diff --no-textconv \w{40} \w{40} --/);
+  assert.doesNotMatch(big, /```diff/);
+  assert.ok(big.length < 20_000);
+});
+

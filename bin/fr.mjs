@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeReview, parseEnvelope } from "../src/envelope.mjs";
 import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, openReasons, readyLabel, REVIEW_ROLES, seatStatus, validateReview } from "../src/policy.mjs";
-import { ancestorHeads, checkout, commitMessages, crrTarget, diffInventory, gitCommonDir, inspectCommand, mergeBase, mrrTarget, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
+import { ancestorHeads, checkout, commitMessages, crrTarget, diffInventory, diffText, gitCommonDir, inspectCommand, mergeBase, mrrTarget, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
 import { configSource, launchCommand, loadConfig } from "../src/seats.mjs";
 import { createStore, defaultStateRoot, destinationTarget } from "../src/store.mjs";
 import { doctor, formatDoctor } from "../src/doctor.mjs";
@@ -101,16 +101,28 @@ const RUBRIC = {
   intent: "Intent seat: what the change does. Does it do what the commit messages, notes and user decisions ask, and only that? Look for assumed requirements nobody stated, scope beyond the request, and behavior a user would not expect."
 };
 
-function reviewPrompt(project, brief, { inventory, decisions, intent }) {
+// Briefs carry the diff itself, so reviewers never need git. Past this size
+// the brief gives the git command instead.
+const MAX_EMBEDDED_DIFF = 400 * 1024;
+
+function fenced(text, language) {
+  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
+  const fence = "`".repeat(longest + 1);
+  return `${fence}${language}\n${text.replace(/\n?$/, "\n")}${fence}`;
+}
+
+function reviewPrompt(project, brief, { inventory, decisions, intent, diff }) {
   const target = brief.kind === "crr" ? `staged tree ${brief.tree} on top of ${brief.head}` : `head ${brief.head} against merge base ${brief.baseHead}`;
   const files = inventory.files.map((file) => `- ${file}`).join("\n") || "- none listed";
   const sections = [
     `Independently review ${project.id} branch ${brief.branch}: ${target}. You are the ${brief.role} reviewer${brief.model ? ` (${brief.model})` : ""} for brief ${brief.id}.`,
     RUBRIC[brief.role],
-    `Inspect the exact target with this read-only command:\n${inspectCommand(brief)}`,
+    diff == null
+      ? `The diff is too large to include here. Inspect it with this read-only command:\n${inspectCommand(brief)}\nRead any file in the checkout for context.`
+      : "The change under review is the exact diff at the end of this brief. You don't need to run git; read any file in the checkout for context.",
     `Changed files (${inventory.files.length}; +${inventory.additions} −${inventory.deletions}):\n${files}`,
     "Judge the change against the repository's spec (its README and any spec documents it names) and the user decisions below. For each piece, ask whether it should exist before asking whether it is built correctly.",
-    "Stay read-only. Do not run fr, use MCP servers, or ask for the author's conversation; the repository and the command above are your evidence. Do not defer to the author's framing, passing tests, or other reviewers."
+    "Stay read-only. Do not run fr, use MCP servers, or ask for the author's conversation; the diff and the files in the checkout are your evidence. Do not defer to the author's framing, passing tests, or other reviewers."
   ];
   if (brief.kind === "mrr") sections.push("Findings are defects that should block this change: bugs, broken invariants, security or data problems, a piece that should not exist, or a change too broad to assess. Weigh likelihood and blast radius; an unlikely edge case that fails safely belongs in the summary. If accepting the change depends on a product choice the user has not settled and the decisions below do not cover, put it in questions as a plain question for the user; a question alone is not a NO_GO, and do not pick the answer.");
   sections.push("Put deferred scope, optional improvements, and other nonblocking observations in the summary, not findings. A GO with observations is valid. Do not modify the candidate.");
@@ -120,6 +132,7 @@ function reviewPrompt(project, brief, { inventory, decisions, intent }) {
   if (intent?.commits) sections.push(`Commit messages:\n${intent.commits}`);
   if (intent?.notes) sections.push(`Author's notes:\n${intent.notes}`);
   if (intent?.plan) sections.push(`Build plan (${intent.plan.path}):\n${intent.plan.text}`);
+  if (diff != null) sections.push(`The diff under review (${short(brief.baseHead)}..${short(brief.tree || brief.head)}):\n\n${fenced(diff, "diff")}`);
   sections.push(`Return only one JSON object, with no Markdown fences, containing: briefId="${brief.id}", verdict=GO|NO_GO, findings as a string array, unresolved as a string array, questions as a string array (each may be empty), summary, scores {mergeReadiness, structuralRisk, implementationQuality, evidenceConfidence, outcomeConfidence} with each an integer 0-100, and simplerPath: a simpler way to get the same result, or that none was found.`);
   return `${sections.join("\n\n")}\n`;
 }
@@ -146,10 +159,14 @@ async function brief(project, target, { role, model, prior = [], accepted = [], 
   const open = entries.find((entry) => entry.type === "brief" && !recorded.has(entry.id) && entry.kind === target.kind && entry.role === role && entry.head === target.head && entry.baseHead === target.baseHead && entry.tree === target.tree && (entry.model ?? null) === (model ?? null));
   const value = { type: "brief", id: open?.id || randomUUID().slice(0, 8), kind: target.kind, role, model, branch: target.branch, head: target.head, baseHead: target.baseHead, ...(target.tree ? { tree: target.tree } : {}), ...(prior.length ? { prior } : {}), ...(accepted.length ? { accepted } : {}) };
   const decisions = await decisionsFor(project, entries, target.head, target.repoRoot);
-  const files = await store.writePrompt(value.id, reviewPrompt(project, value, { inventory: await diffInventory(target), decisions, intent }));
+  const fullDiff = await diffText(target);
+  const diff = Buffer.byteLength(fullDiff) > MAX_EMBEDDED_DIFF ? null : fullDiff;
+  const files = await store.writePrompt(value.id, reviewPrompt(project, value, { inventory: await diffInventory(target), decisions, intent, diff }));
   if (!open) await store.append(project.id, target.branch, { ...value, prompt: files.prompt });
   const launch = model ? launchCommand(model, { ...files, repo: target.repoRoot, diff: inspectCommand(value) }) : null;
-  return [`${role}: brief ${value.id}${open ? " (already open; prompt refreshed)" : ""}${model ? `, model ${model}` : ""}`, `  prompt: ${files.prompt}`, `  output: ${files.output}`, ...(launch ? [`  launch: ${launch}`] : [])];
+  return [`${role}: brief ${value.id}${open ? " (already open; prompt refreshed)" : ""}${model ? `, model ${model}` : ""}`, `  prompt: ${files.prompt}`, `  output: ${files.output}`,
+    ...(diff == null ? [`  diff: too large to embed (${Math.round(Buffer.byteLength(fullDiff) / 1024)} KB); the prompt gives the git diff command instead`] : []),
+    ...(launch ? [`  launch: ${launch}`] : [])];
 }
 
 async function crr(flags) {

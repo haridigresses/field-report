@@ -30,10 +30,10 @@ How the gate reads the seats:
 
 After the first full panel, keep using CRR through feature work and bot fixes. HEAD moving is not a reason to rerun MRR. Run the panel again when the user asks for a final MRR. If the change since the last panel looks too small to matter, say so and let the user decide; diff size is a rough proxy for risk, not the test.
 
-**TRR (tabula rasa review)** is an unrecorded second opinion on whether the shape is right. Run it when the user asks, or suggest it on a long or complex branch (ten or more commits, or thousands of lines, as rough signs) and wait for a yes. Launch three fresh agents, one on each seat's default model from `fr seats`, using each model's launch command with this prompt in a file. Give them nothing else: not the conversation, not the MRR findings, not the history of the branch.
+**TRR (tabula rasa review)** is an unrecorded second opinion on whether the shape is right. Run it when the user asks, or suggest it on a long or complex branch (ten or more commits, or thousands of lines, as rough signs) and wait for a yes. Launch three fresh agents, one on each seat's default model from `fr seats`, using each model's launch command with a prompt file holding this text followed by the diff itself (`git diff --no-ext-diff --no-textconv <base> <head> --` appended to the file), so the reviewers never need to run git. Give them nothing else: not the conversation, not the MRR findings, not the history of the branch.
 
 ```
-Independently assess this exact diff as if you had never seen the branch, the author's conversation, or prior reviews. Inspect with: git diff --no-ext-diff --no-textconv <base> <head> --
+Independently assess the exact diff below as if you had never seen the branch, the author's conversation, or prior reviews. You don't need to run git; read any file in the checkout for context.
 Do not review correctness, tests, or security except where they exist only to support unjustified machinery.
 1. Is any of this overengineering, or variance in product assumptions the user did not specify or request?
 2. Is this the simplest possible shape of implementation?
@@ -48,7 +48,7 @@ Present the three writeups under their own heading, each with its stay-or-rebuil
 
 ## Launching a reviewer
 
-Each brief prints a prompt file, an output path, and, for a configured model, a launch command. Run that command as printed. Or hand the prompt file to a fresh subagent of your own host with no MCP servers and none of this conversation; that is just as good. Either way, record the reviewer's raw output with `fr crr --record <file>` or `fr mrr --record <file>`. Pass `--brief <id>` when several briefs are open; Field Report otherwise finds the open brief for this branch and HEAD.
+Each brief prints a prompt file, an output path, and, for a configured model, a launch command. The prompt carries the diff itself, so reviewers don't need git; only a diff over about 400 KB is left out, in which case `fr` says so and the prompt gives the `git diff` command instead. Run that command as printed. Or hand the prompt file to a fresh subagent of your own host with no MCP servers and none of this conversation; that is just as good. Either way, record the reviewer's raw output with `fr crr --record <file>` or `fr mrr --record <file>`. Pass `--brief <id>` when several briefs are open; Field Report otherwise finds the open brief for this branch and HEAD.
 
 If a seat's default model can't start, brief the next model that `fr seats` lists for that seat with `fr mrr --seat <seat> --model <id>`. Only listed models fill a seat; adding one is the user's config edit (`fr ui`, or the config file). Once a reviewer has returned a result, record that result rather than trying another model. If a run hangs or returns something the recorder can't read, retry or resume that same reviewer.
 
