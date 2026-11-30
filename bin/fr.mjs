@@ -103,7 +103,7 @@ const RUBRIC = {
 
 // Briefs carry the diff itself, so reviewers never need git. Past this size
 // the brief gives the git command instead.
-const MAX_EMBEDDED_DIFF = 400 * 1024;
+const MAX_EMBEDDED_DIFF = 800 * 1024;
 
 function fenced(text, language) {
   const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
