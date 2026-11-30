@@ -49,7 +49,7 @@ export async function doctor({ runtimeRoot, stateRoot, home, env = process.env, 
   else add("fail", "fr", "not installed; run node scripts/install.mjs from the Field Report checkout");
 
   const present = new Set(await detectInstalledHosts(home, env));
-  for (const host of HOSTS.filter((item) => item.always || present.has(item.id))) {
+  for (const host of HOSTS.filter((item) => present.has(item.id))) {
     const dir = path.join(home, host.skills);
     const missing = [];
     for (const name of SKILL_NAMES) {

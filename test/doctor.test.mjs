@@ -1,4 +1,4 @@
-import "./support/seats.mjs";
+import "./seats-config.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { access, chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
@@ -46,8 +46,9 @@ test("doctor passes on a fully installed machine", async () => {
   const { home, env, stateRoot } = await installedHome();
   const results = await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, probe });
   assert.deepEqual(results.filter((item) => item.level !== "ok"), []);
-  for (const label of ["claude hook", "codex hook", "devin hook", "cursor skills", "devin skills"]) assert.equal(byLabel(results, label).level, "ok", label);
+  for (const label of ["claude hook", "codex hook", "devin hook", "claude skills", "devin skills"]) assert.equal(byLabel(results, label).level, "ok", label);
   assert.equal(byLabel(results, "cursor hook"), undefined, "an absent host needs no hook");
+  assert.equal(byLabel(results, "cursor skills"), undefined, "or skills");
   assert.match(formatDoctor(results), /Ready\.$/);
 });
 
@@ -55,10 +56,10 @@ test("doctor fails a missing hook entry, a missing skill link, and a seated mode
   const { home, env, stateRoot } = await installedHome(["codex", "claude"]);
   await writeFile(path.join(home, ".claude", "settings.json"), "{}");
   const { rm } = await import("node:fs/promises");
-  await rm(path.join(home, ".cursor", "skills", "brr"));
+  await rm(path.join(home, ".codex", "skills", "brr"));
   const results = await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, probe });
   assert.equal(byLabel(results, "claude hook").level, "fail");
-  assert.match(byLabel(results, "cursor skills").detail, /^brr not linked/);
+  assert.match(byLabel(results, "codex skills").detail, /^brr not linked/);
   assert.equal(byLabel(results, "launch gpt-x").level, "ok");
   assert.equal(byLabel(results, "launch spare-x").level, "warn");
   await rm(path.join(home, "host-bin", "claude"));
@@ -69,7 +70,7 @@ test("doctor reports an uninstalled machine and names the old config format", as
   const home = await mkdtemp(path.join(os.tmpdir(), "fr-doctor-bare-"));
   const old = () => parseConfig({ schemaVersion: 1, seats: {} });
   const results = await doctor({ runtimeRoot, stateRoot: path.join(home, "state"), home, env: { PATH: "/usr/bin" }, nodeVersion: "18.19.0", loadConfig: old, probe: { ...probe, run: async () => ({ code: "ENOENT", stdout: "" }) } });
-  for (const label of ["node", "git", "fr", "state", "config", "codex skills"]) assert.equal(byLabel(results, label).level, "fail", label);
+  for (const label of ["node", "git", "fr", "state", "config"]) assert.equal(byLabel(results, label).level, "fail", label);
   assert.match(byLabel(results, "config").detail, /old config format .*no migration/);
   assert.equal(byLabel(results, "gh").level, "warn");
 });

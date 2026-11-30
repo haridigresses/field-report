@@ -75,7 +75,7 @@ fr doctor
 
 Keep the clone where it is: the binaries and skill links point into it, and `git pull` updates Field Report.
 
-`scripts/install.mjs` writes `fr` and `fr-cursor-review` to `~/.local/bin`, links the skills (`field-report`, `brr`, `fr-grill-me`, `fr-ask-questions`) into `~/.codex/skills`, `~/.claude/skills` and `~/.cursor/skills`, and into Devin's and Antigravity's skill folders when those hosts are present. It adds one SessionStart entry per present host, writes `config/config.example.json` to `~/.config/field-report/config.json` if there is no config yet, and prints the PATH line to add if `~/.local/bin` is not on PATH. It refuses to replace a real directory where a skill link goes. Running it again refreshes the same pieces.
+`scripts/install.mjs` writes `fr` and `fr-cursor-review` to `~/.local/bin`, and, for each host that is present, links the skills (`field-report`, `brr`, `fr-grill-me`, `fr-ask-questions`) into its skills folder and adds one SessionStart entry to its hook file. It writes `config/config.example.json` to `~/.config/field-report/config.json` if there is no config yet, and prints the PATH line to add if `~/.local/bin` is not on PATH. It refuses to replace anything that isn't Field Report's: a real file or folder where a skill link goes, a link into somewhere other than a Field Report checkout, or an `fr` or `fr-cursor-review` that isn't a Field Report launcher. Running it again refreshes the same pieces.
 
 | Host | Hook file | Entry | Skills |
 |---|---|---|---|
@@ -85,9 +85,9 @@ Keep the clone where it is: the binaries and skill links point into it, and `git
 | Devin | `~/.config/devin/config.json` | `hooks.SessionStart[]` | `~/.config/devin/skills` |
 | Antigravity | `~/.gemini/config/plugins/field-report/hooks.json` | `field-report.SessionStart[]` | `~/.gemini/config/plugins/field-report/skills` |
 
-A host is present when its CLI is on PATH or its folder holds anything besides the skills Field Report linked there. Each entry runs `~/.local/bin/fr hook session-start`.
+A host is present when its CLI is on PATH or its config folder exists. Each entry runs `~/.local/bin/fr hook session-start`.
 
-To remove it: `node scripts/uninstall.mjs` removes hook entries whose command is `fr hook`, skill links into this checkout, and the two binaries. `--purge` also deletes the state folder and the config.
+To remove it: `node scripts/uninstall.mjs` removes hook commands that run a program named `fr` with `hook session-start` (other commands in the same group stay), skill links into this checkout, and the two binaries. Hook files, skills folders and host folders left empty by that go too, so nothing left behind makes a host look present. `--purge` also deletes the state folder and the config.
 
 Paths can be moved with `FIELD_REPORT_STATE_ROOT` (default `~/.local/state/field-report`) and `FIELD_REPORT_CONFIG` (default `$XDG_CONFIG_HOME/field-report/config.json`, else `~/.config/field-report/config.json`).
 
@@ -116,7 +116,7 @@ fr status
 fr gate bots                  # after the pull request is open
 ```
 
-Each brief writes its prompt to a file and prints, for a configured model, the launch command with the paths filled in. Run it, or hand the prompt file to a fresh subagent; recording works the same either way. `--record` reads the reviewer's raw output (Claude, Cursor and Antigravity JSON wrappers are unwrapped) and takes the brief id from `--brief`, from the output's `briefId`, or from the one open brief on this branch and HEAD.
+Each brief writes its prompt to a file and prints, for a configured model, the launch command with the paths filled in. Run it, or hand the prompt file to a fresh subagent; recording works the same either way. `--record` reads the reviewer's raw output, finds the JSON object in it, and takes the brief id from `--brief`, from the output's `briefId`, or from the one open brief on this branch and HEAD.
 
 State is one append-only log per project and branch under the state folder, plus the prompt files. Moving to a new version is a hard cut: move the old state folder and config aside by hand.
 
@@ -136,7 +136,7 @@ State is one append-only log per project and branch under the state folder, plus
 }
 ```
 
-Each model has a launch command. The placeholders are `{prompt}`, `{output}` and `{repo}` (filled in shell-quoted), `{model}`, and `{diff}`, the exact read-only `git diff` command for the target. Each seat lists the models that may fill it; the first is the default. A model in no seat can still run CRR. The shipped example has working commands for Codex, Claude Code (read-only, no MCP), Cursor through `fr-cursor-review` (which hides user-level Cursor MCP), Antigravity and Devin. `fr seats` prints the panel; `fr ui` edits models, seats and projects at `http://127.0.0.1:4177/settings`.
+Each model has a launch command. The placeholders are `{prompt}`, `{output}` and `{repo}` (filled in shell-quoted), `{model}`, and `{diff}`, the exact read-only `git diff` command for the target. Each seat lists the models that may fill it; the first is the default. A model in no seat can still run CRR. Have each command print plain text: recording looks for the JSON object in whatever the reviewer wrote, so a new CLI needs no code. The shipped example has read-only commands for Codex, Claude Code (no MCP), Cursor in plan mode through `fr-cursor-review` (which hides user-level Cursor MCP), and Antigravity in plan mode. `fr seats` prints the panel; `fr ui` edits models, seats and projects at `http://127.0.0.1:4177/settings`.
 
 ## License
 

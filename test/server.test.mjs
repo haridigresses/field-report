@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createServer } from "../src/server.mjs";
-import { EXAMPLE_SEATS } from "./support/seats.mjs";
+import { EXAMPLE_SEATS } from "./seats-config.mjs";
 
 async function freePort() {
   const probe = net.createServer();

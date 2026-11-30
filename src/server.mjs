@@ -1,9 +1,8 @@
 import http from "node:http";
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createStore, PLAN_SERVICES, TODO_SERVICES } from "./store.mjs";
-import { access } from "node:fs/promises";
 import { PLACEHOLDERS, readRawConfig, REVIEW_ROLES, saveConfig, SEAT_PURPOSES } from "./seats.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -91,5 +90,3 @@ export function startServer(port = Number(process.env.PORT || 4177)) {
   });
   return server;
 }
-
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) startServer();

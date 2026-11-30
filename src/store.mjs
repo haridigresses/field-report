@@ -90,7 +90,7 @@ export function createStore(root = defaultStateRoot()) {
       try { await mkdir(lock); break; }
       catch (error) {
         if (error.code !== "EEXIST") throw error;
-        if (Date.now() >= deadline) throw new Error("Another Field Report writer is active");
+        if (Date.now() >= deadline) throw new Error(`Another Field Report writer is active (lock ${lock}); if no fr is running, remove that folder`);
         await sleep(50);
       }
     }
@@ -133,9 +133,10 @@ export function createStore(root = defaultStateRoot()) {
     return record;
   }
 
-  async function updateProject(projectId, value) {
+  async function updateProject(projectId, value, { assertFree = null } = {}) {
     return locked(async () => {
       const previous = await project(projectId);
+      if (assertFree) await assertFree((await projects()).filter((other) => other.id !== previous.id));
       const record = {
         ...previous,
         label: value.label == null ? previous.label : requiredString(value.label, "Project label", 160),

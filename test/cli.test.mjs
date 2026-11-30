@@ -1,4 +1,4 @@
-import "./support/seats.mjs";
+import "./seats-config.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
@@ -93,7 +93,7 @@ test("CRR briefs the staged tree, records against it, and never touches the MRR 
   assert.match(prompt, new RegExp(`git diff --no-ext-diff --no-textconv \\w{40} ${tree} --`));
   assert.match(prompt, /ask whether it should exist before asking whether it is built correctly/);
   const file = path.join(ctx.root, "crr.json");
-  await writeFile(file, JSON.stringify({ type: "result", subtype: "success", is_error: false, result: JSON.stringify(envelope("NO_GO", { findings: ["Gap the author should fix"] })) }));
+  await writeFile(file, `Reviewed the staged tree.\n\n${JSON.stringify(envelope("NO_GO", { findings: ["Gap the author should fix"] }))}\n`);
   assert.match(await frFails(["crr", "--record", file], ctx.repo, ctx.state), /requires a model id; pass --model/);
   assert.match(await fr(["crr", "--record", file, "--model", "any-local-model"], ctx.repo, ctx.state), /Recorded crr NO_GO by any-local-model/);
   assert.match(await frFails(["crr", "--record", file, "--brief", id, "--model", "x"], ctx.repo, ctx.state), /already recorded/);

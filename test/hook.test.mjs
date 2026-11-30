@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -32,4 +32,17 @@ test("the SessionStart hook prints one line in a registered repo, in each host's
   }
   await writeFile(path.join(state, "projects", "broken.json"), "{");
   assert.deepEqual([hook(repo, {}).status, hook(repo, {}).stdout], [0, ""], "a broken state file still exits 0");
+});
+
+test("the SessionStart hook exits even when the host leaves stdin open", async () => {
+  const state = await mkdtemp(path.join(os.tmpdir(), "fr-hook-open-"));
+  const child = spawn(process.execPath, [cli, "hook", "session-start"], { cwd: os.tmpdir(), env: { ...process.env, FIELD_REPORT_STATE_ROOT: state }, stdio: ["pipe", "pipe", "pipe"] });
+  child.stdin.write("{\"cwd\":\"/\"}");
+  const started = Date.now();
+  const code = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { child.kill(); reject(new Error("hook did not exit with stdin open")); }, 8000);
+    child.on("exit", (status) => { clearTimeout(timer); resolve(status); });
+  });
+  assert.equal(code, 0);
+  assert.ok(Date.now() - started < 6000);
 });

@@ -1,4 +1,4 @@
-import "./support/seats.mjs";
+import "./seats-config.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile } from "node:fs/promises";

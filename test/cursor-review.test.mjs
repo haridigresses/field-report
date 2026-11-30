@@ -1,4 +1,4 @@
-import "./support/seats.mjs";
+import "./seats-config.mjs";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";

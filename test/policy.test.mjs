@@ -1,4 +1,4 @@
-import "./support/seats.mjs";
+import "./seats-config.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, NO_GITHUB_CHECKS_REASON, openReasons, readyLabel, REVIEW_ROLES, validateReview } from "../src/policy.mjs";

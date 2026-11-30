@@ -25,24 +25,51 @@ async function writeJsonFile(file, value) {
 
 const exists = (file) => lstat(file).then(() => true, () => false);
 
-// Install does four things: fr in ~/.local/bin, skill links, one SessionStart
-// entry per present host, and an example config if there is none. Every
-// check runs before the first write, so a refusal changes nothing.
+// A Field Report launcher execs this script from some checkout's bin/.
+const isOurLauncher = (text, script) => new RegExp(`exec .*[/\\\\]bin[/\\\\]${script.replace(".", "\\.")}"? "\\$@"`).test(text);
+
+// A skill link of ours points at <checkout>/skills/<name> in a checkout with bin/fr.mjs.
+async function isOurSkillLink(link, name) {
+  const target = path.resolve(path.dirname(link), await readlink(link));
+  if (path.basename(target) !== name || path.basename(path.dirname(target)) !== "skills") return false;
+  return exists(path.join(path.dirname(path.dirname(target)), "bin", "fr.mjs"));
+}
+
+// Removes now-empty folders from dir up to, and including, the host folder it sits in.
+async function pruneEmpty(home, host, dir) {
+  const roots = host.dirs.map((item) => path.join(home, item));
+  let current = dir;
+  while (roots.some((root) => current === root || current.startsWith(`${root}${path.sep}`))) {
+    try { await rmdir(current); } catch { return; }
+    current = path.dirname(current);
+  }
+}
+
+// Install does four things for each present host: fr in ~/.local/bin, skill
+// links, one SessionStart entry, and an example config if there is none.
+// Every check runs before the first write, so a refusal changes nothing.
 export async function install({ runtimeRoot, home, env, execPath = process.execPath, configFile }) {
   const present = new Set(await detectInstalledHosts(home, env));
+  const hosts = HOSTS.filter((host) => present.has(host.id));
   const binDir = path.join(home, ".local", "bin");
   const frBin = path.join(binDir, "fr");
+  for (const [name, script] of Object.entries(BINARIES)) {
+    const file = path.join(binDir, name);
+    const text = await readFile(file, "utf8").catch((error) => (error.code === "ENOENT" ? null : ""));
+    if (text != null && !isOurLauncher(text, script)) throw new Error(`Refusing to replace ${file}: it is not a Field Report launcher`);
+  }
   const links = [];
-  for (const host of HOSTS.filter((item) => item.always || present.has(item.id))) {
+  for (const host of hosts) {
     for (const name of SKILL_NAMES) {
       const link = path.join(home, host.skills, name);
       const current = await lstat(link).catch(() => null);
       if (current && !current.isSymbolicLink()) throw new Error(`Refusing to replace ${link}: it is a real ${current.isDirectory() ? "directory" : "file"}, not a link`);
+      if (current && !(await isOurSkillLink(link, name))) throw new Error(`Refusing to replace ${link}: it links to ${await readlink(link)}, not a Field Report checkout`);
       links.push(link);
     }
   }
   const hookFiles = [];
-  for (const host of HOSTS.filter((item) => present.has(item.id))) {
+  for (const host of hosts) {
     const file = path.join(home, host.hookFile);
     const root = await readJsonFile(file) ?? {};
     if (typeof root !== "object" || Array.isArray(root)) throw new Error(`${file} is not a JSON object`);
@@ -62,12 +89,13 @@ export async function install({ runtimeRoot, home, env, execPath = process.execP
     await symlink(path.join(runtimeRoot, "skills", path.basename(link)), `${link}.next`);
     await rename(`${link}.next`, link);
   }
-  lines.push(`linked ${SKILL_NAMES.length} skills into ${[...new Set(links.map((link) => path.dirname(link)))].join(", ")}`);
+  if (links.length) lines.push(`linked ${SKILL_NAMES.length} skills into ${[...new Set(links.map((link) => path.dirname(link)))].join(", ")}`);
   for (const { host, file, root } of hookFiles) {
     await writeJsonFile(file, addOurEntry(root, host, frBin));
     if (host.manifest && !(await exists(path.join(home, host.manifest)))) await writeJsonFile(path.join(home, host.manifest), AGY_MANIFEST);
     lines.push(`added the ${host.id} SessionStart entry to ${file}`);
   }
+  if (!hosts.length) lines.push(`no agent host found (${HOSTS.map((host) => host.binary).join(", ")}); no skills or hooks installed`);
   try {
     await mkdir(path.dirname(configFile), { recursive: true });
     await copyFile(path.join(runtimeRoot, "config", "config.example.json"), configFile, constants.COPYFILE_EXCL);
@@ -83,8 +111,9 @@ export async function install({ runtimeRoot, home, env, execPath = process.execP
 }
 
 // Uninstall removes what install added, found by marker: hook entries whose
-// command is fr hook, skill links into this checkout, and the fr binaries.
-// purge also removes state and config. Repositories are never touched.
+// command is fr hook session-start, skill links into this checkout, and the
+// fr binaries. Files and folders left empty by that go too, so nothing left
+// behind makes a host look present. purge also removes state and config.
 export async function uninstall({ runtimeRoot, home, purge = false, stateRoot, configFile }) {
   const lines = [];
   const skillsRoot = path.join(runtimeRoot, "skills");
@@ -93,9 +122,11 @@ export async function uninstall({ runtimeRoot, home, purge = false, stateRoot, c
     let root;
     try { root = await readJsonFile(file); }
     catch (error) { lines.push(`skipped ${file}: ${error.message}`); continue; }
-    if (root && removeOurEntries(root, host)) {
-      await writeJsonFile(file, root);
-      lines.push(`removed the ${host.id} SessionStart entry from ${file}`);
+    const removed = root ? removeOurEntries(root, host) : 0;
+    if (removed) {
+      if (Object.keys(root).length) await writeJsonFile(file, root);
+      else await rm(file);
+      lines.push(`removed ${removed} SessionStart entr${removed === 1 ? "y" : "ies"} from ${file}`);
     }
     const skillsDir = path.join(home, host.skills);
     for (const name of await readdir(skillsDir).catch(() => [])) {
@@ -106,13 +137,12 @@ export async function uninstall({ runtimeRoot, home, purge = false, stateRoot, c
         lines.push(`removed ${link}`);
       }
     }
-    // The agy plugin folder is ours alone; drop it once nothing else is in it.
-    if (host.manifest && root && !Object.keys(root["field-report"] || {}).length && Object.keys(root).length <= 1) {
-      await rm(file, { force: true });
-      await rm(path.join(home, host.manifest), { force: true });
-      await rmdir(skillsDir).catch(() => {});
-      await rmdir(path.dirname(file)).catch(() => {});
+    // The manifest goes with the plugin's hook file, when that is gone.
+    if (host.manifest && !(await exists(file)) && (await readJsonFile(path.join(home, host.manifest)).catch(() => null))?.name === AGY_MANIFEST.name) {
+      await rm(path.join(home, host.manifest));
     }
+    await pruneEmpty(home, host, skillsDir);
+    await pruneEmpty(home, host, path.dirname(file));
   }
   for (const [name, script] of Object.entries(BINARIES)) {
     const file = path.join(home, ".local", "bin", name);

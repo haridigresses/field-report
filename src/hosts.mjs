@@ -1,4 +1,4 @@
-import { access, constants, readdir } from "node:fs/promises";
+import { access, constants } from "node:fs/promises";
 import path from "node:path";
 
 // The one table of agent hosts. Install, uninstall and doctor all read it.
@@ -6,12 +6,11 @@ import path from "node:path";
 //   nested: { hooks: { SessionStart: [{ matcher?, hooks: [{ type, command }] }] } }
 //   flat:   { version: 1, hooks: { sessionStart: [{ command }] } }
 //   plugin: { "field-report": { SessionStart: [{ type, command }] } }, in a plugin folder with a manifest
-// Skills are linked into codex, claude and cursor always, and into the others
-// only when the host is present.
+// Install links skills and adds an entry only for hosts that are present.
 export const HOSTS = [
-  { id: "codex", binary: "codex", dirs: [".codex"], skills: ".codex/skills", always: true, hookFile: ".codex/hooks.json", shape: "nested", event: "SessionStart", matcher: "startup|clear|compact" },
-  { id: "claude", binary: "claude", dirs: [".claude"], skills: ".claude/skills", always: true, hookFile: ".claude/settings.json", shape: "nested", event: "SessionStart" },
-  { id: "cursor", binary: "cursor-agent", dirs: [".cursor"], skills: ".cursor/skills", always: true, hookFile: ".cursor/hooks.json", shape: "flat", event: "sessionStart" },
+  { id: "codex", binary: "codex", dirs: [".codex"], skills: ".codex/skills", hookFile: ".codex/hooks.json", shape: "nested", event: "SessionStart", matcher: "startup|clear|compact" },
+  { id: "claude", binary: "claude", dirs: [".claude"], skills: ".claude/skills", hookFile: ".claude/settings.json", shape: "nested", event: "SessionStart" },
+  { id: "cursor", binary: "cursor-agent", dirs: [".cursor"], skills: ".cursor/skills", hookFile: ".cursor/hooks.json", shape: "flat", event: "sessionStart" },
   { id: "devin", binary: "devin", dirs: [".config/devin"], skills: ".config/devin/skills", hookFile: ".config/devin/config.json", shape: "nested", event: "SessionStart" },
   { id: "agy", binary: "agy", dirs: [".gemini/config", ".gemini/antigravity"], skills: ".gemini/config/plugins/field-report/skills", hookFile: ".gemini/config/plugins/field-report/hooks.json", shape: "plugin", event: "SessionStart", manifest: ".gemini/config/plugins/field-report/plugin.json" }
 ];
@@ -19,28 +18,24 @@ export const HOSTS = [
 export const SKILL_NAMES = ["field-report", "brr", "fr-grill-me", "fr-ask-questions"];
 export const AGY_MANIFEST = { name: "field-report", displayName: "Field Report", description: "Field Report skills and its SessionStart line." };
 
-// Uninstall and doctor find our entries by this marker, not from a manifest.
-export const isOurCommand = (command) => /\bfr["']? hook\b/.test(String(command || ""));
+// Uninstall and doctor find our entries by their exact command: a program
+// named fr, by path, running hook session-start. Not from a manifest.
+const OUR_COMMAND = /^(?:"[^"]*\/fr"|'[^']*\/fr'|(?:[^\s"']*\/)?fr) hook session-start$/;
+export const isOurCommand = (command) => OUR_COMMAND.test(String(command || "").trim());
 
 export function hookCommand(frBin) {
   const bin = /^[\w./-]+$/.test(frBin) ? frBin : JSON.stringify(frBin);
   return `${bin} hook session-start`;
 }
 
-// A host's folder counts only for what it holds besides the skills folder
-// install itself creates there.
-async function hostFolderInUse(home, host, dir) {
-  const root = path.join(home, dir);
-  const ours = path.relative(root, path.join(home, host.skills)).split(path.sep)[0];
-  return (await readdir(root).catch(() => [])).some((name) => name !== ours);
-}
+const exists = (file) => access(file).then(() => true, () => false);
 
-// A host is present when its CLI is on PATH or its config folder is in use.
+// A host is present when its CLI is on PATH or its config folder exists.
 export async function detectInstalledHosts(home, env = process.env) {
   const dirs = String(env.PATH || "").split(path.delimiter).filter(Boolean);
   const present = [];
   for (const host of HOSTS) {
-    if ((await Promise.all(host.dirs.map((dir) => hostFolderInUse(home, host, dir)))).some(Boolean)) { present.push(host.id); continue; }
+    if ((await Promise.all(host.dirs.map((dir) => exists(path.join(home, dir))))).some(Boolean)) { present.push(host.id); continue; }
     for (const dir of dirs) {
       if (await access(path.join(dir, host.binary), constants.X_OK).then(() => true, () => false)) { present.push(host.id); break; }
     }
@@ -65,14 +60,30 @@ export function hasOurEntry(root, host) {
   return Array.isArray(list) && list.some((entry) => commandsOf(entry).some(isOurCommand));
 }
 
-// Removes our entries from a parsed hook file in place; returns how many.
+// Removes our commands from a parsed hook file in place and returns how many.
+// In a nested group only our inner hook goes; the group goes once it is
+// empty. Containers left empty are dropped, so an emptied file reads as {}.
 export function removeOurEntries(root, host) {
   const hooks = container(root, host, false);
   const list = hooks?.[host.event];
   if (!Array.isArray(list)) return 0;
-  const kept = list.filter((entry) => !commandsOf(entry).some(isOurCommand));
+  let removed = 0;
+  const kept = [];
+  for (const entry of list) {
+    if (Array.isArray(entry?.hooks)) {
+      const inner = entry.hooks.filter((hook) => !isOurCommand(hook?.command));
+      removed += entry.hooks.length - inner.length;
+      if (inner.length) kept.push(inner.length === entry.hooks.length ? entry : { ...entry, hooks: inner });
+      else if (!entry.hooks.length) kept.push(entry);
+    } else if (isOurCommand(entry?.command)) removed += 1;
+    else kept.push(entry);
+  }
   if (kept.length) hooks[host.event] = kept; else delete hooks[host.event];
-  return list.length - kept.length;
+  if (!Object.keys(hooks).length) {
+    delete root[host.shape === "plugin" ? "field-report" : "hooks"];
+    if (host.shape === "flat" && Object.keys(root).length === 1 && root.version === 1) delete root.version;
+  }
+  return removed;
 }
 
 // Replaces any earlier entry of ours with one that runs frBin.

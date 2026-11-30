@@ -1,4 +1,4 @@
-import "./support/seats.mjs";
+import "./seats-config.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
@@ -6,14 +6,14 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
-import { EXAMPLE_SEATS } from "./support/seats.mjs";
+import { EXAMPLE_SEATS } from "./seats-config.mjs";
 import { launchCommand, loadConfig, parseConfig, useConfig } from "../src/seats.mjs";
 
 const exec = promisify(execFile);
 const example = JSON.parse(await readFile(EXAMPLE_SEATS, "utf8"));
 const clone = () => structuredClone(example);
 
-test("the example config seats a three-lab panel and ships five launch commands", () => {
+test("the example config seats a three-lab panel and ships read-only launch commands", () => {
   const config = parseConfig(example);
   assert.deepEqual(config.seats, {
     correctness: ["gpt-6-astra", "gpt-5.6-sol"],
@@ -21,8 +21,9 @@ test("the example config seats a three-lab panel and ships five launch commands"
     intent: ["claude-opus-5-5", "claude-fable-5-1", "claude-fable-5"]
   });
   const commands = Object.values(config.models).map((model) => model.launch).join("\n");
-  for (const cli of [/codex exec .*-s read-only --ignore-user-config/, /fr-cursor-review --model cursor-grok-4\.6-high/, /claude --print .*--strict-mcp-config --mcp-config '\{"mcpServers":\{\}\}'/, /agy --mode plan --sandbox/, /devin --permission-mode auto/]) assert.match(commands, cli);
-  assert.doesNotMatch(commands, /claude-aws/);
+  for (const cli of [/codex exec .*-s read-only --ignore-user-config/, /fr-cursor-review --model cursor-grok-4\.6-high --print --mode plan --output-format text/, /claude --print .*--strict-mcp-config --mcp-config '\{"mcpServers":\{\}\}'/, /agy --mode plan --sandbox/]) assert.match(commands, cli);
+  // Plain-text output: recording finds the JSON object, so no CLI needs its own unwrapper.
+  assert.doesNotMatch(commands, /claude-aws|--json|--output-format (json|stream-json)|devin/);
 });
 
 test("the config rejects malformed models and seats, and names the old format", () => {
@@ -68,5 +69,5 @@ test("fr seats prints the panel and the unseated models", async () => {
   const { stdout } = await exec(process.execPath, [path.resolve("bin/fr.mjs"), "seats"], { env: { ...process.env, FIELD_REPORT_CONFIG: file } });
   assert.match(stdout, new RegExp(`Config: ${file}`));
   assert.match(stdout, /^intent: claude-opus-5-5 \(default\), claude-fable-5-1, claude-fable-5$/m);
-  assert.match(stdout, /^also configured \(CRR, or add to a seat\): gemini-4-neon, swe-2-1$/m);
+  assert.match(stdout, /^also configured \(CRR, or add to a seat\): gemini-4-neon$/m);
 });

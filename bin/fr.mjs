@@ -239,20 +239,22 @@ async function gate(action) {
 }
 
 async function project(action, positional, flags) {
+  // One project per repository: worktrees share the git common dir.
+  const repoCheck = async (repo) => {
+    const commonDir = await gitCommonDir(repo);
+    if (!commonDir) throw new Error(`${repo} is not a git repository`);
+    return async (existing) => {
+      for (const other of existing) if (await gitCommonDir(other.repoPath) === commonDir) throw new Error(`${repo} is already registered as project ${other.id}`);
+    };
+  };
   if (action === "add") {
     const repoPath = path.resolve(text(flags, "repo"));
-    const commonDir = await gitCommonDir(repoPath);
-    if (!commonDir) throw new Error(`${repoPath} is not a git repository`);
-    const record = await store.saveProject({ id: positional[0], label: flags.label, repoPath, githubRepo: flags.github, baseBranch: flags.base, todos: destinationFlags(flags, "todos"), plans: destinationFlags(flags, "plans") }, {
-      // One project per repository: worktrees share the git common dir.
-      assertFree: async (existing) => {
-        for (const other of existing) if (await gitCommonDir(other.repoPath) === commonDir) throw new Error(`${repoPath} is already registered as project ${other.id}`);
-      }
-    });
+    const record = await store.saveProject({ id: positional[0], label: flags.label, repoPath, githubRepo: flags.github, baseBranch: flags.base, todos: destinationFlags(flags, "todos"), plans: destinationFlags(flags, "plans") }, { assertFree: await repoCheck(repoPath) });
     return [`Saved project ${record.id}.`];
   }
   if (action === "update") {
-    const record = await store.updateProject(positional[0], { label: flags.label, repoPath: flags.repo, githubRepo: flags.github, baseBranch: flags.base, todos: destinationFlags(flags, "todos"), plans: destinationFlags(flags, "plans") });
+    const repoPath = flags.repo == null ? null : path.resolve(text(flags, "repo"));
+    const record = await store.updateProject(positional[0], { label: flags.label, repoPath, githubRepo: flags.github, baseBranch: flags.base, todos: destinationFlags(flags, "todos"), plans: destinationFlags(flags, "plans") }, { assertFree: repoPath ? await repoCheck(repoPath) : null });
     return [`Updated project ${record.id}.`];
   }
   if (action === "list") return (await store.projects()).map((item) => `${item.id}\t${item.baseBranch}\t${item.repoPath}\ttodos:${destinationTarget(item.todos)}\tplans:${destinationTarget(item.plans)}`);
@@ -265,10 +267,12 @@ async function project(action, positional, flags) {
 
 async function readStdin() {
   if (process.stdin.isTTY) return "";
+  // A host may leave stdin open; after the payload or 2s, let go of it so
+  // the process can exit.
   return new Promise((resolve) => {
     let data = "";
-    const done = () => resolve(data);
-    setTimeout(done, 2000).unref();
+    const done = () => { clearTimeout(timer); process.stdin.removeAllListeners("data"); process.stdin.destroy(); resolve(data); };
+    const timer = setTimeout(done, 2000);
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", (chunk) => { data += chunk; });
     process.stdin.on("end", done);
