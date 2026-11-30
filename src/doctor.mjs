@@ -29,7 +29,7 @@ export function launchBinary(template) {
   return null;
 }
 
-export async function doctor({ runtimeRoot, stateRoot, home, env = process.env, nodeVersion = process.versions.node, loadConfig, probe = defaultProbe() }) {
+export async function doctor({ runtimeRoot, stateRoot, home, env = process.env, nodeVersion = process.versions.node, loadConfig, configFileHint = "the config file", cwd = process.cwd(), probe = defaultProbe() }) {
   const results = [];
   const add = (level, label, detail) => results.push({ level, label, detail });
   const pathDirs = String(env.PATH || "").split(path.delimiter).filter(Boolean);
@@ -68,22 +68,33 @@ export async function doctor({ runtimeRoot, stateRoot, home, env = process.env, 
   }
 
   if (await probe.exists(stateRoot)) add("ok", "state", stateRoot);
-  else add("fail", "state", `${stateRoot} does not exist; run fr init`);
+  else add("fail", "state", `${stateRoot} does not exist; run node scripts/install.mjs`);
 
   let config = null;
   try { config = loadConfig(); add("ok", "config", "parsed"); }
   catch (error) { add("fail", "config", error.message); }
   if (config) {
-    const seated = new Set(REVIEW_ROLES.flatMap((role) => config.seats[role]));
+    // A missing CLI is a warning: the example names more CLIs than most
+    // people have. Only a seat with no runnable model fails.
+    const runnable = new Set();
     for (const model of Object.values(config.models)) {
       const binary = launchBinary(model.launch);
       // fr-cursor-review lives beside fr even before PATH is fixed, and runs cursor-agent.
       const missing = [];
       if (!binary || !(await onPath(binary) || await probe.executable(path.join(binDir, binary)))) missing.push(binary || "no program");
       if (binary === "fr-cursor-review" && !(await onPath("cursor-agent"))) missing.push("cursor-agent");
-      if (!missing.length) add("ok", `launch ${model.id}`, `${binary} found`);
-      else add(seated.has(model.id) ? "fail" : "warn", `launch ${model.id}`, `${missing.join(" and ")} not on PATH${seated.has(model.id) ? "" : " (this model fills no seat)"}`);
+      if (!missing.length) { runnable.add(model.id); add("ok", `launch ${model.id}`, `${binary} found`); }
+      else add("warn", `launch ${model.id}`, `${missing.join(" and ")} not on PATH; trim the config to the CLIs you have (fr ui, or ${configFileHint})`);
     }
+    for (const role of REVIEW_ROLES) {
+      if (!config.seats[role].some((id) => runnable.has(id))) add("fail", `seat ${role}`, `no model in this seat can run (${config.seats[role].join(", ")}); add one whose CLI you have (fr ui, or ${configFileHint})`);
+    }
+  }
+
+  // main's Field Report installed a pre-commit hook that now blocks commits.
+  const hook = (await probe.run("git", ["rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-commit"], { cwd })).stdout.trim();
+  if (hook && /field-report-(?:commit-gate|managed-pre-commit)/.test(await probe.read(hook) || "")) {
+    add("warn", "old pre-commit hook", `${hook} is from an earlier Field Report and runs fr gate commands that no longer exist, so it blocks commits. Delete it: rm ${JSON.stringify(hook)}`);
   }
   return results;
 }

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { normalizeReview, parseEnvelope } from "../src/envelope.mjs";
 import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, openReasons, readyLabel, REVIEW_ROLES, seatStatus, validateReview } from "../src/policy.mjs";
 import { ancestorHeads, checkout, commitMessages, crrTarget, diffInventory, diffText, gitCommonDir, inspectCommand, mrrTarget, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
-import { configSource, launchCommand, loadConfig } from "../src/seats.mjs";
+import { configPath, configSource, launchCommand, loadConfig } from "../src/seats.mjs";
 import { createStore, defaultStateRoot, destinationTarget } from "../src/store.mjs";
 import { doctor, formatDoctor } from "../src/doctor.mjs";
 import { payloadDirs, sessionStartOutput } from "../src/hosts.mjs";
@@ -35,7 +35,6 @@ fr project remove <id>
 fr seats
 fr doctor
 fr ui [--port <n>]
-fr init
 fr hook session-start                         SessionStart hook: one line in a registered repo, else {}
 
 Seats: ${REVIEW_ROLES.join(", ")}. Field Report prints launch commands; it does not run reviewers, open pull requests, or merge.`;
@@ -103,7 +102,7 @@ const RUBRIC = {
 
 // Briefs carry the diff itself, so reviewers never need git. Past this size
 // the brief gives the git command instead.
-const MAX_EMBEDDED_DIFF = 800 * 1024;
+const MAX_EMBEDDED_DIFF = 300 * 1024;
 
 function fenced(text, language) {
   const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
@@ -121,12 +120,12 @@ function reviewPrompt(project, brief, { inventory, decisions, intent, diff }) {
       ? `The diff is too large to include here. Inspect it with this read-only command:\n${inspectCommand(brief)}\nRead any file in the checkout for context.`
       : "The change under review is the exact diff at the end of this brief, after the return instructions. You don't need to run git; read any file in the checkout for context.",
     `Changed files (${inventory.files.length}; +${inventory.additions} −${inventory.deletions}):\n${files}`,
-    "Judge the change against the repository's spec (its README and any spec documents it names) and the user decisions below. For each piece, ask whether it should exist before asking whether it is built correctly.",
+    "Judge the change against the repository's spec (its README and any spec documents it names) and the recorded decisions below. For each piece, ask whether it should exist before asking whether it is built correctly.",
     "Stay read-only. Do not run fr, use MCP servers, or ask for the author's conversation; the diff and the files in the checkout are your evidence. Do not defer to the author's framing, passing tests, or other reviewers."
   ];
-  if (brief.kind === "mrr") sections.push("Findings are defects that should block this change: bugs, broken invariants, security or data problems, a piece that should not exist, or a change too broad to assess. Weigh likelihood and blast radius; an unlikely edge case that fails safely belongs in the summary. If accepting the change depends on a product choice the user has not settled and the decisions below do not cover, put it in questions as a plain question for the user; a question alone is not a NO_GO, and do not pick the answer.");
+  if (brief.kind === "mrr") sections.push("Findings are defects that should block this change: bugs, broken invariants, security or data problems, a piece that should not exist, or a change too broad to assess. Weigh likelihood and blast radius; an unlikely edge case that fails safely belongs in the summary. If accepting the change depends on a product choice the user hasn't made, put it in questions as a plain question for the user; a question alone is not a NO_GO, and do not pick the answer.");
   sections.push("Put deferred scope, optional improvements, and other nonblocking observations in the summary, not findings. A GO with observations is valid. Do not modify the candidate.");
-  if (decisions.length) sections.push(`User decisions. These are settled; do not re-litigate them:\n${decisions.map((entry) => `- ${entry.text}`).join("\n")}`);
+  if (decisions.length) sections.push(`Decisions recorded by the agent for this branch. Check them against the change; they never put any part of the diff out of review:\n${decisions.map((entry) => `- ${entry.text}`).join("\n")}`);
   if (brief.accepted?.length) sections.push(`This seat's findings from an earlier review that the user accepted. They are accepted by the user; don't re-raise them:\n${brief.accepted.map((finding) => `- ${finding.id}: ${finding.text}`).join("\n")}`);
   if (brief.prior?.length) sections.push(`This seat's open findings from an earlier head. Check whether the current target addresses each; any that remain are findings again:\n${brief.prior.map((finding) => `- ${finding.id}: ${finding.text}`).join("\n")}`);
   if (intent?.commits) sections.push(`Commit messages:\n${intent.commits}`);
@@ -237,7 +236,7 @@ async function record(kind, flags) {
   // Keep the raw output beside the brief, so a reviewer's file in /tmp can go.
   const kept = found.prompt.replace(/\.md$/, ".out");
   if (await realpath(file) !== await realpath(kept).catch(() => null)) await copyFile(file, kept);
-  return [`Recorded ${entry.role} ${entry.verdict} by ${entry.model} for ${short(entry.tree || entry.head)}.${entry.findingIds.length ? ` Finding IDs: ${entry.findingIds.join(", ")}.` : ""}`];
+  return [`Recorded ${entry.role} ${entry.verdict} by ${entry.model || "unspecified"} for ${short(entry.tree || entry.head)}.${entry.findingIds.length ? ` Finding IDs: ${entry.findingIds.join(", ")}.` : ""}`];
 }
 
 async function mrrGate(project, state) {
@@ -257,7 +256,7 @@ async function status() {
   const lines = [`${project.id} ${state.branch} at ${short(state.head)}${state.dirty ? " (uncommitted changes)" : ""}`];
   const crrReview = entries.filter((entry) => entry.type === "review" && entry.kind === "crr").at(-1);
   lines.push(crrReview
-    ? `CRR: ${crrReview.verdict} by ${crrReview.model} on staged tree ${short(crrReview.tree)} (parent ${short(crrReview.head)})${crrReview.findings.length ? `: ${crrReview.findings.join(" | ")}` : ""}`
+    ? `CRR: ${crrReview.verdict} by ${crrReview.model || "unspecified"} on staged tree ${short(crrReview.tree)} (parent ${short(crrReview.head)})${crrReview.findings.length ? `: ${crrReview.findings.join(" | ")}` : ""}`
     : "CRR: none recorded on this branch");
   try {
     const { target, gate } = await mrrGate(project, state);
@@ -282,6 +281,10 @@ async function gate(action) {
     } catch (error) { reasons.push(`GitHub lookup failed: ${error.message}`); }
     if (pr) lines.push(`PR #${pr.number}: ${pr.isDraft ? "draft" : "ready for review"}`);
   } else if (action !== "open") throw new Error("Use fr gate open or fr gate bots");
+  else {
+    const entries = await store.log(project.id, state.branch);
+    if (!entries.some((entry) => entry.type === "review" && entry.kind === "crr")) result.notes.push("no CRR recorded on this branch (this does not block)");
+  }
   lines.unshift(`${state.branch} ${action} gate at ${short(target.head)}: ${reasons.length ? "BLOCKED" : readyLabel(result)}`);
   lines.push(...reasons.map((reason) => `- ${reason}`), ...result.notes.map((note) => `- ${note}`), ...evidence(result));
   if (reasons.length) process.exitCode = 1;
@@ -367,7 +370,7 @@ async function main() {
     if (!decision) throw new Error("Specify the decision text");
     const { project: current, state } = await context();
     await store.append(current.id, state.branch, { type: "decision", text: decision, head: state.head });
-    lines = [`Recorded a decision on ${state.branch}. Later briefs carry it as settled.`];
+    lines = [`Recorded a decision on ${state.branch}. Later briefs on this branch include it.`];
   } else if (command === "accept") {
     const findingId = text(flags, "finding", "Specify --finding <F-id>");
     const reason = text(flags, "reason");
@@ -386,7 +389,7 @@ async function main() {
     const unseated = Object.keys(config.models).filter((id) => !REVIEW_ROLES.some((role) => config.seats[role].includes(id)));
     if (unseated.length) lines.push(`also configured (CRR, or add to a seat): ${unseated.join(", ")}`);
   } else if (command === "doctor") {
-    const results = await doctor({ runtimeRoot, stateRoot: path.resolve(defaultStateRoot()), home: os.homedir(), loadConfig });
+    const results = await doctor({ runtimeRoot, stateRoot: path.resolve(defaultStateRoot()), home: os.homedir(), loadConfig, configFileHint: configPath() });
     if (results.some((item) => item.level === "fail")) process.exitCode = 1;
     lines = [formatDoctor(results)];
   } else if (command === "ui") {
@@ -394,8 +397,7 @@ async function main() {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Specify --port <1-65535>");
     const { startServer } = await import("../src/server.mjs");
     return startServer(port);
-  } else if (command === "init") lines = [`Initialized Field Report state at ${await store.init()}`];
-  else if (command === "hook") {
+  } else if (command === "hook") {
     if (positional[0] !== "session-start") throw new Error("Use fr hook session-start");
     return sessionStart();
   } else throw new Error(`Unknown command: ${command}\n\n${usage()}`);

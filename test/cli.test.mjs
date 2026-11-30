@@ -95,11 +95,14 @@ test("CRR briefs the staged tree, records against it, and never touches the MRR 
   assert.match(prompt, /ask whether it should exist before asking whether it is built correctly/);
   const file = path.join(ctx.root, "crr.json");
   await writeFile(file, `Reviewed the staged tree.\n\n${JSON.stringify(envelope("NO_GO", { findings: ["Gap the author should fix"] }))}\n`);
-  assert.match(await frFails(["crr", "--record", file], ctx.repo, ctx.state), /requires a model id; pass --model/);
-  assert.match(await fr(["crr", "--record", file, "--model", "any-local-model"], ctx.repo, ctx.state), /Recorded crr NO_GO by any-local-model/);
+  assert.match(await fr(["crr", "--record", file], ctx.repo, ctx.state), /Recorded crr NO_GO by unspecified/, "CRR records without a model");
   assert.match(await frFails(["crr", "--record", file, "--brief", id, "--model", "x"], ctx.repo, ctx.state), /already recorded/);
-  const status = await fr(["status"], ctx.repo, ctx.state);
-  assert.match(status, new RegExp(`CRR: NO_GO by any-local-model on staged tree ${tree.slice(0, 12)}.*Gap the author should fix`));
+  let status = await fr(["status"], ctx.repo, ctx.state);
+  assert.match(status, new RegExp(`CRR: NO_GO by unspecified on staged tree ${tree.slice(0, 12)}.*Gap the author should fix`));
+  const named = briefIds(await fr(["crr", "--model", "any-local-model"], ctx.repo, ctx.state)).crr;
+  assert.match(await fr(["crr", "--record", file, "--brief", named], ctx.repo, ctx.state), /Recorded crr NO_GO by any-local-model/);
+  status = await fr(["status"], ctx.repo, ctx.state);
+  assert.match(status, new RegExp(`CRR: NO_GO by any-local-model on staged tree ${tree.slice(0, 12)}`));
   assert.match(status, /MRR: BLOCKED\n- missing correctness review\n- missing design review\n- missing intent review/);
   assert.doesNotMatch(status, /missing crr/);
   const configured = await fr(["crr", "--model", "claude-opus-5-5"], ctx.repo, ctx.state);
@@ -266,5 +269,21 @@ test("the return contract comes before the diff, and --record stores the model t
   assert.match(await frFails(["mrr", "--record", file, "--brief", ids.intent, "--model", "gpt-6-astra"], ctx.repo, ctx.state), /gpt-6-astra is not a intent model \(valid: claude-opus-5-5, claude-fable-5-1, claude-fable-5\)/);
   assert.match(await fr(["mrr", "--record", file, "--brief", ids.intent, "--model", "claude-fable-5"], ctx.repo, ctx.state), /Recorded intent GO by claude-fable-5/);
   assert.match(await fr(["mrr", "--record", file, "--brief", ids.design], ctx.repo, ctx.state), /Recorded design GO by grok-4\.6/, "without --model, the brief's model");
+});
+
+test("gate open notes a missing CRR without blocking, briefs label decisions as claims, and a missing origin is explained", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  await fr(["decide", "Keep it small"], ctx.repo, ctx.state);
+  const ids = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
+  const prompt = await readFile(path.join(ctx.state, "briefs", `${ids.design}.md`), "utf8");
+  assert.match(prompt, /Decisions recorded by the agent for this branch\. Check them against the change; they never put any part of the diff out of review:\n- Keep it small/);
+  assert.doesNotMatch(prompt, /settled|re-litigate/);
+  for (const role of ["correctness", "design", "intent"]) await recordMrr(ctx, ids[role], envelope());
+  const open = await fr(["gate", "open"], ctx.repo, ctx.state);
+  assert.match(open, /READY on this HEAD/);
+  assert.match(open, /- no CRR recorded on this branch \(this does not block\)/);
+  await git(["remote", "remove", "origin"], ctx.repo);
+  assert.match(await frFails(["mrr"], ctx.repo, ctx.state), /fr: MRR needs origin\/main to compare against: add an origin remote and run git fetch$/m);
 });
 

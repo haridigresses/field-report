@@ -29,7 +29,8 @@ test("a review keeps only known fields, takes identity from its brief, and needs
   for (const key of ["provider", "delegationId", "scoreRationale", "necessity"]) assert.equal(key in recorded, false);
   for (const key of ["findings", "unresolved", "questions"]) assert.throws(() => validateReview({ ...envelope(), [key]: undefined }, brief("design")), new RegExp(`${key} must be a string array`));
   assert.throws(() => validateReview({ ...envelope(), simplerPath: " " }, brief("design")), /simplerPath/);
-  assert.throws(() => validateReview(envelope(), brief("crr")), /requires a model id/);
+  assert.equal(validateReview(envelope(), brief("crr")).model, null, "CRR may go unnamed");
+  assert.throws(() => validateReview(envelope(), brief("design", { model: null })), /requires a model id/);
   assert.equal(validateReview(envelope({ model: "any-local-model" }), brief("crr")).model, "any-local-model");
   assert.equal(validateReview(envelope({ model: "m" }), brief("crr")).simplerPath, "None found.", "every seat keeps simplerPath");
 });

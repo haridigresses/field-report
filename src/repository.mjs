@@ -48,7 +48,11 @@ export async function crrTarget(cwd = process.cwd()) {
 }
 
 export async function mergeBase(project, head, repoRoot) {
-  return run("git", ["merge-base", `refs/remotes/origin/${project.baseBranch}`, head], repoRoot);
+  const base = `refs/remotes/origin/${project.baseBranch}`;
+  if (!(await exec("git", ["rev-parse", "--verify", "--quiet", base], { cwd: repoRoot }).then(() => true, () => false))) {
+    throw new Error(`MRR needs origin/${project.baseBranch} to compare against: add an origin remote and run git fetch`);
+  }
+  return run("git", ["merge-base", base, head], repoRoot);
 }
 
 // MRR reviews HEAD against its merge base with origin/<base>.

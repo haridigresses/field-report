@@ -30,8 +30,9 @@ export function validateReview(input, brief) {
   }
   if (!String(input.simplerPath || "").trim()) throw new Error("simplerPath must explain alternatives considered and discarded, or state that none were found");
   // The model that ran: the recorder passes it in, else the brief's.
-  const model = String(input.model || brief.model || "").trim();
-  if (!model) throw new Error("Review requires a model id; pass --model");
+  // CRR takes any model, so it may go unnamed; an MRR seat needs its model.
+  const model = String(input.model || brief.model || "").trim() || null;
+  if (!model && brief.kind === "mrr") throw new Error("Review requires a model id; pass --model");
   return {
     type: "review", briefId: brief.id, kind: brief.kind, role: brief.role, model,
     head: brief.head, baseHead: brief.baseHead, ...(brief.tree ? { tree: brief.tree } : {}),

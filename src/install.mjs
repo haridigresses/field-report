@@ -1,5 +1,6 @@
 import { copyFile, constants, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createStore } from "./store.mjs";
 import { AGY_MANIFEST, addOurEntry, detectInstalledHosts, HOSTS, removeOurEntries, SKILL_NAMES } from "./hosts.mjs";
 
 const BINARIES = { fr: "fr.mjs", "fr-cursor-review": "fr-cursor-review.mjs" };
@@ -45,10 +46,11 @@ async function pruneEmpty(home, host, dir) {
   }
 }
 
-// Install does four things for each present host: fr in ~/.local/bin, skill
-// links, one SessionStart entry, and an example config if there is none.
+// Install writes fr to ~/.local/bin, and for each present host links the
+// skills and adds one SessionStart entry; it also writes an example config
+// if there is none and creates the state folder.
 // Every check runs before the first write, so a refusal changes nothing.
-export async function install({ runtimeRoot, home, env, execPath = process.execPath, configFile }) {
+export async function install({ runtimeRoot, home, env, execPath = process.execPath, configFile, stateRoot }) {
   const present = new Set(await detectInstalledHosts(home, env));
   const hosts = HOSTS.filter((host) => present.has(host.id));
   const binDir = path.join(home, ".local", "bin");
@@ -109,7 +111,9 @@ export async function install({ runtimeRoot, home, env, execPath = process.execP
   }
   const onPath = String(env.PATH || "").split(path.delimiter).some((dir) => dir && path.resolve(dir) === binDir);
   if (!onPath) lines.push(`${binDir} is not on PATH. Add this line to your shell profile:`, `  export PATH="${binDir}:$PATH"`);
-  lines.push("Next: fr doctor");
+  await createStore(stateRoot).init();
+  lines.push(`state folder: ${stateRoot}`);
+  lines.push(`Next: ${frBin} doctor`);
   return lines;
 }
 

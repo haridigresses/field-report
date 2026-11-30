@@ -42,7 +42,8 @@ test("install writes fr, links skills, adds one SessionStart entry per present h
   assert.deepEqual((await json(path.join(home, ".config", "devin", "config.json"))).hooks.SessionStart, [{ hooks: [{ type: "command", command: `${fr} hook session-start` }] }]);
   assert.deepEqual(await json(env.FIELD_REPORT_CONFIG), await json(path.join(runtimeRoot, "config", "config.example.json")));
   assert.match(output, /\.local\/bin is not on PATH\. Add this line to your shell profile:\n  export PATH=".*\/\.local\/bin:\$PATH"/);
-  assert.ok(await missing(env.FIELD_REPORT_STATE_ROOT), "install does not create state");
+  assert.ok(!(await missing(path.join(env.FIELD_REPORT_STATE_ROOT, "branches"))), "install creates the state folder");
+  assert.match(output, new RegExp(`Next: ${home}/\\.local/bin/fr doctor`));
 
   await writeFile(env.FIELD_REPORT_CONFIG, "{\"mine\":true}\n");
   await script("install.mjs");
@@ -100,7 +101,6 @@ test("uninstall removes exactly what install added, and the files and folders th
   const settings = await json(path.join(home, ".claude", "settings.json"));
   settings.hooks.SessionStart[1].hooks.push({ type: "command", command: "echo mine" });
   await writeFile(path.join(home, ".claude", "settings.json"), JSON.stringify(settings));
-  await mkdir(env.FIELD_REPORT_STATE_ROOT);
   const output = await script("uninstall.mjs");
   assert.match(output, /removed 1 SessionStart entry from .*\.claude\/settings\.json/);
   assert.deepEqual((await json(path.join(home, ".claude", "settings.json"))).hooks.SessionStart, [{ hooks: others }, { hooks: [{ type: "command", command: "echo mine" }] }]);

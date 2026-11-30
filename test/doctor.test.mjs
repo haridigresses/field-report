@@ -26,9 +26,8 @@ async function installedHome(binaries = ["codex", "claude", "devin", "cursor-age
   await mkdir(bin);
   for (const name of binaries) { await writeFile(path.join(bin, name), "#!/bin/sh\n"); await chmod(path.join(bin, name), 0o755); }
   const env = { PATH: [path.join(home, ".local", "bin"), bin].join(path.delimiter) };
-  await install({ runtimeRoot, home, env, configFile: path.join(home, "config.json") });
   const stateRoot = path.join(home, "state");
-  await mkdir(stateRoot);
+  await install({ runtimeRoot, home, env, configFile: path.join(home, "config.json"), stateRoot });
   return { home, env, stateRoot };
 }
 
@@ -52,7 +51,7 @@ test("doctor passes on a fully installed machine", async () => {
   assert.match(formatDoctor(results), /Ready\.$/);
 });
 
-test("doctor fails a missing hook entry, a missing skill link, and a seated model's missing program", async () => {
+test("doctor fails a missing hook or skill link and a seat with no runnable model, and warns on a missing CLI", async () => {
   const { home, env, stateRoot } = await installedHome(["codex", "claude"]);
   await writeFile(path.join(home, ".claude", "settings.json"), "{}");
   const { rm } = await import("node:fs/promises");
@@ -63,8 +62,13 @@ test("doctor fails a missing hook entry, a missing skill link, and a seated mode
   assert.equal(byLabel(results, "launch gpt-x").level, "ok");
   assert.equal(byLabel(results, "launch spare-x").level, "warn");
   assert.match(byLabel(results, "launch cursor-x").detail, /^cursor-agent not on PATH/, "fr-cursor-review needs cursor-agent too");
+  assert.equal(byLabel(results, "seat intent"), undefined);
   await rm(path.join(home, "host-bin", "claude"));
-  assert.equal(byLabel(await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, probe }), "launch claude-x").level, "fail");
+  const later = await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, probe });
+  assert.equal(byLabel(later, "launch claude-x").level, "warn");
+  assert.match(byLabel(later, "launch claude-x").detail, /trim the config to the CLIs you have \(fr ui, or the config file\)/);
+  assert.equal(byLabel(later, "seat intent").level, "fail", "intent lists only claude-x");
+  assert.equal(byLabel(later, "seat correctness"), undefined);
 });
 
 test("doctor reports an uninstalled machine and names the old config format", async () => {
@@ -82,3 +86,17 @@ test("fr doctor only reads: it creates no state on an uninitialized machine", as
   await exec(process.execPath, [path.resolve("bin/fr.mjs"), "doctor"], { env: { ...process.env, HOME: home, FIELD_REPORT_STATE_ROOT: stateRoot } }).catch((error) => assert.match(error.stdout, /FAIL state/));
   await assert.rejects(access(stateRoot));
 });
+
+test("doctor warns about an earlier Field Report's pre-commit hook in this repository", async () => {
+  const { home, env, stateRoot } = await installedHome();
+  const repo = path.join(home, "repo");
+  await exec("git", ["init", "-q", repo]);
+  const hook = path.join(repo, ".git", "hooks", "pre-commit");
+  await writeFile(hook, "#!/bin/sh\n# field-report-commit-gate:v4\nexec fr gate checkout\n");
+  const results = await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, cwd: repo, probe });
+  assert.equal(byLabel(results, "old pre-commit hook").level, "warn");
+  assert.match(byLabel(results, "old pre-commit hook").detail, /blocks commits\. Delete it: rm ".*\.git\/hooks\/pre-commit"/);
+  await writeFile(hook, "#!/bin/sh\nnpm test\n");
+  assert.equal(byLabel(await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, cwd: repo, probe }), "old pre-commit hook"), undefined);
+});
+
