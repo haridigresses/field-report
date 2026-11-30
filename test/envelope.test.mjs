@@ -49,3 +49,12 @@ test("normalization cannot erase malformed findings or promote pass into GO", ()
   assert.equal(normalized.verdict, "pass");
   assert.equal(normalized.findings, undefined);
 });
+
+test("parseEnvelope finds the verdict object past braces in prose and earlier code fences", () => {
+  const go = { verdict: "GO", summary: "Uses {braces} and \"quotes\" inside strings", findings: [] };
+  assert.deepEqual(parseEnvelope(`The config uses {prompt} and {output}; see {"not": "it"}.\n\n${JSON.stringify(go)}\n\nThanks {done}.`), go);
+  const fencedTwice = `Here is the change I looked at:\n\`\`\`js\nconst x = { a: 1 };\n\`\`\`\nAnd an example envelope:\n\`\`\`json\n{"verdict":"NO_GO","findings":["old"]}\n\`\`\`\nMy review:\n\`\`\`json\n${JSON.stringify(go, null, 2)}\n\`\`\`\n`;
+  assert.deepEqual(parseEnvelope(fencedTwice), go, "the last fenced envelope wins");
+  assert.deepEqual(parseEnvelope(`Before {"verdict":"NO_GO","findings":["draft"]} and then {"verdict":"GO","findings":[]} last.`), { verdict: "GO", findings: [] });
+  assert.throws(() => parseEnvelope("No JSON here, just {placeholders} and {\"x\": 1}."), /must contain a JSON object/);
+});

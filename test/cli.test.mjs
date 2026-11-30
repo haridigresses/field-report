@@ -185,13 +185,13 @@ test("review state is keyed to the branch, and a reused branch name starts fresh
 
   // Merge feature into main, then reuse the branch name for new work.
   await git(["checkout", "-q", "main"], ctx.repo);
-  await git(["merge", "-q", "--no-ff", "-m", "Merge feature", "feature"], ctx.repo);
+  await git(["merge", "-q", "--ff-only", "feature"], ctx.repo);
   await git(["push", "-q", "origin", "main"], ctx.repo);
   await git(["fetch", "-q", "origin"], ctx.repo);
   await git(["branch", "-q", "-D", "feature"], ctx.repo);
   await git(["checkout", "-q", "-b", "feature"], ctx.repo);
-  await fr(["decide", "New work's decision"], ctx.repo, ctx.state);
   await commit(ctx.repo, "again.txt", "again\n", "New work on a reused name");
+  await fr(["decide", "New work's decision"], ctx.repo, ctx.state);
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /missing correctness review/);
   const status = await fr(["status"], ctx.repo, ctx.state);
   assert.match(status, /Decisions:\n- New work's decision$/m);
@@ -257,5 +257,28 @@ test("an oversized diff is left out of the brief in favor of the git command, an
   assert.match(big, /The diff is too large to include here\. Inspect it with this read-only command:\ngit diff --no-ext-diff --no-textconv \w{40} \w{40} --/);
   assert.doesNotMatch(big, /```diff/);
   assert.ok(big.length < 20_000);
+});
+
+test("a decision survives an amend or rebase of the commit it was recorded at", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  await fr(["decide", "Keep it small"], ctx.repo, ctx.state);
+  await writeFile(path.join(ctx.repo, "README.md"), "amended\n");
+  await git(["commit", "-q", "-a", "--amend", "-m", "Add the feature, amended"], ctx.repo);
+  assert.match(await fr(["status"], ctx.repo, ctx.state), /Decisions:\n- Keep it small$/m);
+});
+
+test("the return contract comes before the diff, and --record stores the model that ran if the seat lists it", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  const ids = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
+  const prompt = await readFile(path.join(ctx.state, "briefs", `${ids.design}.md`), "utf8");
+  assert.ok(prompt.indexOf("Return only one JSON object") < prompt.indexOf("```diff"), "contract first");
+  assert.match(prompt, /```\n\nReminder: return only the JSON object described above, with briefId="\w+"\.\n$/, "a one-line reminder ends the brief");
+  const file = path.join(ctx.root, "intent.json");
+  await writeFile(file, JSON.stringify(envelope()));
+  assert.match(await frFails(["mrr", "--record", file, "--brief", ids.intent, "--model", "gpt-6-astra"], ctx.repo, ctx.state), /gpt-6-astra is not a intent model \(valid: claude-opus-5-5, claude-fable-5-1, claude-fable-5\)/);
+  assert.match(await fr(["mrr", "--record", file, "--brief", ids.intent, "--model", "claude-fable-5"], ctx.repo, ctx.state), /Recorded intent GO by claude-fable-5/);
+  assert.match(await fr(["mrr", "--record", file, "--brief", ids.design], ctx.repo, ctx.state), /Recorded design GO by grok-4\.6/, "without --model, the brief's model");
 });
 

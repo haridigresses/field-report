@@ -15,12 +15,12 @@ const runtimeRoot = path.resolve(".");
 
 const config = parseConfig({
   schemaVersion: 2,
-  models: { "gpt-x": { launch: "cd {repo} && codex exec -m {model} < {prompt}" }, "claude-x": { launch: "cd {repo} && command claude --print < {prompt}" }, "spare-x": { launch: "devin -p" } },
+  models: { "cursor-x": { launch: "cd {repo} && fr-cursor-review --model x < {prompt}" }, "gpt-x": { launch: "cd {repo} && codex exec -m {model} < {prompt}" }, "claude-x": { launch: "cd {repo} && command claude --print < {prompt}" }, "spare-x": { launch: "devin -p" } },
   seats: { correctness: ["gpt-x"], design: ["gpt-x"], intent: ["claude-x"] }
 });
 
 // A temp HOME after install, with fake host CLIs on PATH.
-async function installedHome(binaries = ["codex", "claude", "devin"]) {
+async function installedHome(binaries = ["codex", "claude", "devin", "cursor-agent"]) {
   const home = await mkdtemp(path.join(os.tmpdir(), "fr-doctor-"));
   const bin = path.join(home, "host-bin");
   await mkdir(bin);
@@ -47,8 +47,8 @@ test("doctor passes on a fully installed machine", async () => {
   const results = await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, probe });
   assert.deepEqual(results.filter((item) => item.level !== "ok"), []);
   for (const label of ["claude hook", "codex hook", "devin hook", "claude skills", "devin skills"]) assert.equal(byLabel(results, label).level, "ok", label);
-  assert.equal(byLabel(results, "cursor hook"), undefined, "an absent host needs no hook");
-  assert.equal(byLabel(results, "cursor skills"), undefined, "or skills");
+  assert.equal(byLabel(results, "agy hook"), undefined, "an absent host needs no hook");
+  assert.equal(byLabel(results, "agy skills"), undefined, "or skills");
   assert.match(formatDoctor(results), /Ready\.$/);
 });
 
@@ -62,6 +62,7 @@ test("doctor fails a missing hook entry, a missing skill link, and a seated mode
   assert.match(byLabel(results, "codex skills").detail, /^brr not linked/);
   assert.equal(byLabel(results, "launch gpt-x").level, "ok");
   assert.equal(byLabel(results, "launch spare-x").level, "warn");
+  assert.match(byLabel(results, "launch cursor-x").detail, /^cursor-agent not on PATH/, "fr-cursor-review needs cursor-agent too");
   await rm(path.join(home, "host-bin", "claude"));
   assert.equal(byLabel(await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, probe }), "launch claude-x").level, "fail");
 });

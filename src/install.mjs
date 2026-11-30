@@ -80,12 +80,14 @@ export async function install({ runtimeRoot, home, env, execPath = process.execP
   for (const [name, script] of Object.entries(BINARIES)) {
     const file = path.join(binDir, name);
     await mkdir(binDir, { recursive: true });
+    await rm(`${file}.next`, { force: true });
     await writeFile(`${file}.next`, `#!/bin/sh\nexec ${JSON.stringify(execPath)} ${JSON.stringify(path.join(runtimeRoot, "bin", script))} "$@"\n`, { mode: 0o755 });
     await rename(`${file}.next`, file);
     lines.push(`wrote ${file}`);
   }
   for (const link of links) {
     await mkdir(path.dirname(link), { recursive: true });
+    await rm(`${link}.next`, { force: true });
     await symlink(path.join(runtimeRoot, "skills", path.basename(link)), `${link}.next`);
     await rename(`${link}.next`, link);
   }
@@ -119,9 +121,10 @@ export async function uninstall({ runtimeRoot, home, purge = false, stateRoot, c
   const skillsRoot = path.join(runtimeRoot, "skills");
   for (const host of HOSTS) {
     const file = path.join(home, host.hookFile);
-    let root;
+    // A hook file that won't parse is skipped; the host's skill links still go.
+    let root = null;
     try { root = await readJsonFile(file); }
-    catch (error) { lines.push(`skipped ${file}: ${error.message}`); continue; }
+    catch (error) { lines.push(`skipped ${file}: ${error.message}`); }
     const removed = root ? removeOurEntries(root, host) : 0;
     if (removed) {
       if (Object.keys(root).length) await writeJsonFile(file, root);

@@ -105,7 +105,9 @@ export function sessionStartOutput(payload, line) {
   return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: line } };
 }
 
+// The payload's directories; the process cwd only when it names none.
 export function payloadDirs(payload, cwd) {
-  return [payload.cwd, ...(Array.isArray(payload.workspace_roots) ? payload.workspace_roots : []), ...(Array.isArray(payload.workspacePaths) ? payload.workspacePaths : []), cwd]
+  const dirs = [payload.cwd, ...(Array.isArray(payload.workspace_roots) ? payload.workspace_roots : []), ...(Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [])]
     .filter((dir) => typeof dir === "string" && dir.trim());
+  return dirs.length ? dirs : [cwd];
 }

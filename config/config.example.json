@@ -20,7 +20,7 @@
       "launch": "cd {repo} && claude --print --permission-mode dontAsk --allowedTools \"Read,Grep,Glob,Bash({diff})\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model {model} < {prompt} > {output}"
     },
     "gemini-4-neon": {
-      "launch": "cd {repo} && agy --disable-slash-commands --model gemini-4-neon-high --settings '{\"permissions\": {\"allow\": [\"command(git diff *)\", \"command(git show *)\", \"command(git log *)\", \"command(git status*)\", \"command(git ls-files*)\", \"command(cat *)\", \"command(head *)\", \"command(tail *)\", \"command(wc *)\", \"command(grep *)\", \"command(rg *)\", \"command(ls*)\"], \"deny\": [\"write_file(*)\", \"edit_file(*)\", \"mcp(*)\"]}}' -p \"$(cat {prompt})\" > {output}"
+      "launch": "cd {repo} && agy --disable-slash-commands --add-dir \"$(dirname {prompt})\" --model gemini-4-neon-high --settings '{\"permissions\": {\"allow\": [\"command(git diff *)\", \"command(git show *)\", \"command(git log *)\", \"command(git status*)\", \"command(git ls-files*)\", \"command(cat *)\", \"command(head *)\", \"command(tail *)\", \"command(wc *)\", \"command(grep *)\", \"command(rg *)\", \"command(ls*)\"], \"deny\": [\"write_file(*)\", \"edit_file(*)\", \"mcp(*)\"]}}' -p \"Read the review brief at {prompt} in full and follow it. Reply only as the brief instructs.\" > {output}"
     }
   },
   "seats": {

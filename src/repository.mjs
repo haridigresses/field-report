@@ -47,6 +47,11 @@ export async function crrTarget(cwd = process.cwd()) {
   return { kind: "crr", branch: state.branch, head: state.head, baseHead: state.head, tree, repoRoot: state.root };
 }
 
+// True only when git confirms it; an unknown commit is not an ancestor.
+export async function isAncestor(repoRoot, commit, of) {
+  return exec("git", ["merge-base", "--is-ancestor", commit, of], { cwd: repoRoot, timeout: 10_000 }).then(() => true, () => false);
+}
+
 export async function mergeBase(project, head, repoRoot) {
   return run("git", ["merge-base", `refs/remotes/origin/${project.baseBranch}`, head], repoRoot);
 }

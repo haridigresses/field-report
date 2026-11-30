@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeReview, parseEnvelope } from "../src/envelope.mjs";
 import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, openReasons, readyLabel, REVIEW_ROLES, seatStatus, validateReview } from "../src/policy.mjs";
-import { ancestorHeads, checkout, commitMessages, crrTarget, diffInventory, diffText, gitCommonDir, inspectCommand, mergeBase, mrrTarget, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
+import { ancestorHeads, checkout, commitMessages, crrTarget, diffInventory, diffText, gitCommonDir, inspectCommand, isAncestor, mergeBase, mrrTarget, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
 import { configSource, launchCommand, loadConfig } from "../src/seats.mjs";
 import { createStore, defaultStateRoot, destinationTarget } from "../src/store.mjs";
 import { doctor, formatDoctor } from "../src/doctor.mjs";
@@ -22,7 +22,7 @@ function usage() {
 fr crr [--model <id>]                         brief a review of the staged tree
 fr crr --record <file> [--brief <id>] [--model <id>]
 fr mrr [--seat <seat>] [--model <id>] [--notes <text>] [--brr <plan path>]
-fr mrr --record <file> [--brief <id>] [--seat <seat>]
+fr mrr --record <file> [--brief <id>] [--seat <seat>] [--model <id>]
 fr status                                     CRR, MRR, decisions for this branch
 fr gate open                                  READY or BLOCKED for MRR
 fr gate bots                                  MRR plus the PR's checks and review threads
@@ -119,7 +119,7 @@ function reviewPrompt(project, brief, { inventory, decisions, intent, diff }) {
     RUBRIC[brief.role],
     diff == null
       ? `The diff is too large to include here. Inspect it with this read-only command:\n${inspectCommand(brief)}\nRead any file in the checkout for context.`
-      : "The change under review is the exact diff at the end of this brief. You don't need to run git; read any file in the checkout for context.",
+      : "The change under review is the exact diff at the end of this brief, after the return instructions. You don't need to run git; read any file in the checkout for context.",
     `Changed files (${inventory.files.length}; +${inventory.additions} −${inventory.deletions}):\n${files}`,
     "Judge the change against the repository's spec (its README and any spec documents it names) and the user decisions below. For each piece, ask whether it should exist before asking whether it is built correctly.",
     "Stay read-only. Do not run fr, use MCP servers, or ask for the author's conversation; the diff and the files in the checkout are your evidence. Do not defer to the author's framing, passing tests, or other reviewers."
@@ -132,21 +132,22 @@ function reviewPrompt(project, brief, { inventory, decisions, intent, diff }) {
   if (intent?.commits) sections.push(`Commit messages:\n${intent.commits}`);
   if (intent?.notes) sections.push(`Author's notes:\n${intent.notes}`);
   if (intent?.plan) sections.push(`Build plan (${intent.plan.path}):\n${intent.plan.text}`);
-  if (diff != null) sections.push(`The diff under review (${short(brief.baseHead)}..${short(brief.tree || brief.head)}):\n\n${fenced(diff, "diff")}`);
   sections.push(`Return only one JSON object, with no Markdown fences, containing: briefId="${brief.id}", verdict=GO|NO_GO, findings as a string array, unresolved as a string array, questions as a string array (each may be empty), summary, scores {mergeReadiness, structuralRisk, implementationQuality, evidenceConfidence, outcomeConfidence} with each an integer 0-100, and simplerPath: a simpler way to get the same result, or that none was found.`);
+  // The diff goes last, so a reviewer that truncates a long brief still has the contract.
+  if (diff != null) sections.push(`The diff under review (${short(brief.baseHead)}..${short(brief.tree || brief.head)}):\n\n${fenced(diff, "diff")}`, `Reminder: return only the JSON object described above, with briefId="${brief.id}".`);
   return `${sections.join("\n\n")}\n`;
 }
 
-// Decisions recorded on this branch since its merge base with origin/<base>,
-// the same bound carried reviews use, so a reused branch name starts clean.
-// Without that ref, only decisions made at HEAD count.
+// A decision is dropped only when the HEAD it was recorded at is the merge
+// base with origin/<base> or one of its ancestors: that work was merged, so a
+// reused branch name starts clean. Decisions on rewritten (amended,
+// rebased) commits stay.
 async function decisionsFor(project, entries, head, repoRoot) {
-  let heads = new Set([head]);
-  try {
-    const base = await mergeBase(project, head, repoRoot);
-    heads = new Set([base, ...(await ancestorHeads(repoRoot, head, base)).keys()]);
-  } catch {}
-  return entries.filter((entry) => entry.type === "decision" && heads.has(entry.head));
+  const decisions = entries.filter((entry) => entry.type === "decision");
+  let base;
+  try { base = await mergeBase(project, head, repoRoot); } catch { return decisions; }
+  const merged = await Promise.all(decisions.map((entry) => isAncestor(repoRoot, entry.head, base)));
+  return decisions.filter((_, index) => !merged[index]);
 }
 
 // Writes the prompt and records the brief. An unrecorded brief for the same
@@ -230,7 +231,11 @@ async function record(kind, flags) {
     if (open.length > 1) throw new Error(`Several ${kind.toUpperCase()} briefs are open at ${where} (${open.map((entry) => `${entry.role} ${entry.id}${entry.model ? ` ${entry.model}` : ""}`).join(", ")}); pass --brief <id>`);
     found = open[0];
   }
-  const review = { ...validateReview({ ...normalizeReview(parsed, found), model: optional(flags, "model") || parsed.model }, found) };
+  // The model that ran: --model when the brief went to another model (say a
+  // host subagent), else the brief's. Only a model listed for the seat fills it.
+  const ran = optional(flags, "model") || found.model || (kind === "crr" ? parsed.model : null);
+  if (kind === "mrr" && !loadConfig().seats[found.role].includes(ran)) throw new Error(`${ran} is not a ${found.role} model (valid: ${loadConfig().seats[found.role].join(", ")}); a seat takes only its listed models`);
+  const review = validateReview({ ...normalizeReview(parsed, found), model: ran }, found);
   const entry = await store.append(project.id, state.branch, review, (current) => {
     if (current.some((item) => item.type === "review" && item.briefId === found.id)) throw new Error(`Brief ${found.id} is already recorded`);
     if (kind === "mrr") assertSeatOpen(current, found.role, found.head);

@@ -69,8 +69,9 @@ Requires Node 20 or newer, git, and `gh` for `fr gate bots`.
 
 ```sh
 git clone https://github.com/haridigresses/field-report ~/field-report
-cd ~/field-report && node scripts/install.mjs && fr init
-fr doctor
+cd ~/field-report && node scripts/install.mjs
+~/.local/bin/fr init
+~/.local/bin/fr doctor
 ```
 
 Keep the clone where it is: the binaries and skill links point into it, and `git pull` updates Field Report.
@@ -138,7 +139,7 @@ State is one append-only log per project and branch under the state folder, plus
 }
 ```
 
-Each model has a launch command. The placeholders are `{prompt}`, `{output}` and `{repo}` (filled in shell-quoted), `{model}`, and `{diff}`, the exact read-only `git diff` command for the target, for a command that needs to allow it (the shipped ones don't, since the brief carries the diff). Each seat lists the models that may fill it; the first is the default. A model in no seat can still run CRR. Have each command print plain text: recording looks for the JSON object in whatever the reviewer wrote, so a new CLI needs no code. The shipped example has read-only commands for Codex, Claude Code (Read, Grep and Glob only, no MCP), Cursor through `fr-cursor-review` (which hides user-level Cursor MCP and gives Cursor a copy of your CLI config patched to deny all file writes and allow only read-only inspection commands; your own config is not edited), and Antigravity, kept read-only by its allowlist of inspection commands and its write, edit and MCP denies. (It runs without `--sandbox`, which cannot read a worktree's git folder outside the checkout.) `fr seats` prints the panel; `fr ui` edits models, seats and projects at `http://127.0.0.1:4177/settings`.
+Each model has a launch command. The placeholders are `{prompt}`, `{output}` and `{repo}` (filled in shell-quoted), `{model}`, and `{diff}`, the exact read-only `git diff` command for the target. Briefs carry the diff itself, so `{diff}` matters only when a diff is too large to embed and the reviewer must run the command; the shipped Claude commands allow it for that case. Each seat lists the models that may fill it; the first is the default. A model in no seat can still run CRR. Have each command print plain text: recording looks for the JSON object in whatever the reviewer wrote, so a new CLI needs no code. The shipped example has read-only commands for Codex, Claude Code (Read, Grep, Glob and the exact `{diff}` command, no MCP), Cursor through `fr-cursor-review` (which hides user-level Cursor MCP and gives Cursor a copy of your CLI config patched to deny all file writes and allow only read-only inspection commands; your own config is not edited), and Antigravity, which is told to read the brief file by path (so a long brief is never cut off as an argument) and kept read-only by its allowlist of inspection commands and its write, edit and MCP denies. (It runs without `--sandbox`, which cannot read a worktree's git folder outside the checkout.) `fr seats` prints the panel; `fr ui` edits models, seats and projects at `http://127.0.0.1:4177/settings`.
 
 ## License
 

@@ -7,22 +7,40 @@ function tryParse(text) {
   catch { return undefined; }
 }
 
-function unfence(text) {
-  const match = String(text).match(/```(?:json)?\s*([\s\S]*?)```/);
-  return match ? match[1].trim() : "";
+const isEnvelope = (value) => isObject(value) && Object.hasOwn(value, "verdict");
+
+// Every balanced {...} span, skipping braces inside JSON strings.
+function* braceSpans(text) {
+  for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
+    let depth = 0;
+    let inString = false;
+    for (let index = start; index < text.length; index += 1) {
+      const char = text[index];
+      if (inString) {
+        if (char === "\\") index += 1;
+        else if (char === '"') inString = false;
+      } else if (char === '"') inString = true;
+      else if (char === "{") depth += 1;
+      else if (char === "}" && (depth -= 1) === 0) { yield text.slice(start, index + 1); break; }
+    }
+  }
 }
 
+// The reviewer's JSON object in whatever it printed: the whole text, else a
+// fenced block (last first), else the last balanced object with a verdict.
 function parseObject(text) {
   const trimmed = String(text ?? "").trim();
-  const value = tryParse(trimmed) ?? tryParse(unfence(trimmed));
-  if (isObject(value)) return value;
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start >= 0 && end > start) {
-    const nested = tryParse(trimmed.slice(start, end + 1));
-    if (isObject(nested)) return nested;
+  const whole = tryParse(trimmed);
+  if (isObject(whole)) return whole;
+  const fences = [...trimmed.matchAll(/```[\w-]*[ \t]*\n([\s\S]*?)```/g)].map((match) => tryParse(match[1].trim())).reverse();
+  const fenced = fences.find(isEnvelope);
+  if (fenced) return fenced;
+  let found;
+  for (const span of braceSpans(trimmed)) {
+    const value = tryParse(span);
+    if (isEnvelope(value)) found = value;
   }
-  return undefined;
+  return found;
 }
 
 function stringList(value, field) {

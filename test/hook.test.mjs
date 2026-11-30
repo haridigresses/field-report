@@ -27,6 +27,7 @@ test("the SessionStart hook prints one line in a registered repo, in each host's
   assert.deepEqual(JSON.parse(hook(elsewhere, { hook_event_name: "sessionStart", workspace_roots: [repo] }).stdout), { additional_context: line });
   assert.deepEqual(JSON.parse(hook(elsewhere, { hookEventName: "SessionStart", workspacePaths: [worktree] }).stdout), { injectSteps: [{ systemMessage: { systemMessage: line } }] });
   assert.deepEqual(JSON.parse(hook(repo, "").stdout).hookSpecificOutput.additionalContext, line, "with no payload the cwd decides");
+  assert.equal(hook(repo, { cwd: elsewhere }).stdout, "", "a payload directory outside the project wins over a registered process cwd");
   for (const result of [hook(elsewhere, { cwd: elsewhere }), hook(os.tmpdir(), "not json"), hook(elsewhere, "[1,2]")]) {
     assert.deepEqual([result.status, result.stdout, result.stderr], [0, "", ""]);
   }

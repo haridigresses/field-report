@@ -26,7 +26,7 @@ function load(data) {
   roles = data.roles || roles;
   purposes = data.purposes || purposes;
   const raw = data.raw || {};
-  models = Object.entries(raw.models && typeof raw.models === "object" ? raw.models : {}).map(([id, entry]) => ({ id, launch: entry?.launch || "" }));
+  models = Object.entries(raw.models && typeof raw.models === "object" ? raw.models : {}).map(([id, entry]) => ({ id, saved: id, launch: entry?.launch || "" }));
   seats = Object.fromEntries(roles.map((role) => [role, Array.isArray(raw.seats?.[role]) ? raw.seats[role].map(String) : []]));
   if (data.placeholders) placeholdersEl.innerHTML = Object.entries(data.placeholders).map(([name, text]) => `<div><dt><code>{${escape(name)}}</code></dt><dd>${escape(text)}</dd></div>`).join("");
   sourceEl.textContent = data.exists ? `Editing ${data.path}` : `No config at ${data.path} yet. These are the shipped defaults; Save creates the file.`;
@@ -34,7 +34,9 @@ function load(data) {
   if (data.error) status(`The file on disk has a problem: ${data.error}`, "warn");
 }
 
-function render() {
+function render() { renderModels(); renderSeats(); }
+
+function renderModels() {
   modelsEl.innerHTML = `
     <table>
       <thead><tr><th>Model id</th><th>Launch command</th><th></th></tr></thead>
@@ -47,6 +49,9 @@ function render() {
       </tbody>
     </table>
     <button data-action="add-model">Add model</button>`;
+}
+
+function renderSeats() {
   seatsEl.innerHTML = roles.map((role) => `
     <h3>${escape(role)}</h3>
     <p class="quiet">${escape(purposes[role] || "")}</p>
@@ -68,14 +73,20 @@ function render() {
 
 modelsEl.addEventListener("input", (event) => {
   const row = event.target.closest("tr[data-index]");
-  if (!row || !event.target.dataset.field) return;
-  const model = models[Number(row.dataset.index)];
-  const previous = model.id;
-  model[event.target.dataset.field] = event.target.value;
-  // A renamed model stays in the seats that list it.
-  if (event.target.dataset.field === "id") for (const role of roles) seats[role] = seats[role].map((id) => (id === previous ? model.id : id));
+  if (row && event.target.dataset.field) models[Number(row.dataset.index)][event.target.dataset.field] = event.target.value;
 });
-modelsEl.addEventListener("change", () => render());
+// A finished rename (on change, not each keystroke, so ids sharing a prefix
+// never merge) carries into the seats that list the model. Only the seats
+// re-render, so focus stays where tabbing put it.
+modelsEl.addEventListener("change", (event) => {
+  const row = event.target.closest("tr[data-index]");
+  if (!row || event.target.dataset.field !== "id") return;
+  const model = models[Number(row.dataset.index)];
+  const now = model.id.trim();
+  if (model.saved && model.saved !== now) for (const role of roles) seats[role] = seats[role].map((id) => (id === model.saved ? now : id));
+  model.saved = now;
+  renderSeats();
+});
 modelsEl.addEventListener("click", (event) => {
   const action = event.target.dataset.action;
   if (action === "add-model") models.push({ id: "", launch: "" });
@@ -106,16 +117,21 @@ seatsEl.addEventListener("click", (event) => {
 });
 
 function draft() {
+  const ids = models.map((model) => model.id.trim());
+  const duplicate = ids.find((id, index) => ids.indexOf(id) !== index);
+  if (duplicate != null) throw new Error(`model id ${JSON.stringify(duplicate)} is listed twice`);
   return {
     schemaVersion: 2,
     models: Object.fromEntries(models.map((model) => [model.id.trim(), { launch: model.launch.trim() }])),
-    seats: Object.fromEntries(roles.map((role) => [role, [...seats[role]]]))
+    seats: Object.fromEntries(roles.map((role) => [role, seats[role].map((id) => id.trim())]))
   };
 }
 
 async function save() {
+  let body;
+  try { body = JSON.stringify(draft()); } catch (error) { return status(`Not saved: ${error.message}`, "warn"); }
   status("Saving…");
-  const response = await fetch("/api/config", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(draft()) });
+  const response = await fetch("/api/config", { method: "POST", headers: { "content-type": "application/json" }, body });
   const data = await response.json();
   if (!response.ok) { status(`Not saved: ${data.error}`, "warn"); return statusEl.scrollIntoView({ block: "nearest" }); }
   load({ ...data, roles, purposes });

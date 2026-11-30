@@ -29,7 +29,8 @@ export function validateReview(input, brief) {
     if (!Number.isInteger(value) || value < 0 || value > 100) throw new Error(`${key} must be an integer from 0 to 100`);
   }
   if (!String(input.simplerPath || "").trim()) throw new Error("simplerPath must explain alternatives considered and discarded, or state that none were found");
-  const model = String(brief.model || input.model || "").trim();
+  // The model that ran: the recorder passes it in, else the brief's.
+  const model = String(input.model || brief.model || "").trim();
   if (!model) throw new Error("Review requires a model id; pass --model");
   return {
     type: "review", briefId: brief.id, kind: brief.kind, role: brief.role, model,

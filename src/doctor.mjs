@@ -77,9 +77,12 @@ export async function doctor({ runtimeRoot, stateRoot, home, env = process.env, 
     const seated = new Set(REVIEW_ROLES.flatMap((role) => config.seats[role]));
     for (const model of Object.values(config.models)) {
       const binary = launchBinary(model.launch);
-      // fr-cursor-review lives beside fr even before PATH is fixed.
-      if (binary && (await onPath(binary) || await probe.executable(path.join(binDir, binary)))) add("ok", `launch ${model.id}`, `${binary} found`);
-      else add(seated.has(model.id) ? "fail" : "warn", `launch ${model.id}`, `${binary || "no program"} is not on PATH${seated.has(model.id) ? "" : " (this model fills no seat)"}`);
+      // fr-cursor-review lives beside fr even before PATH is fixed, and runs cursor-agent.
+      const missing = [];
+      if (!binary || !(await onPath(binary) || await probe.executable(path.join(binDir, binary)))) missing.push(binary || "no program");
+      if (binary === "fr-cursor-review" && !(await onPath("cursor-agent"))) missing.push("cursor-agent");
+      if (!missing.length) add("ok", `launch ${model.id}`, `${binary} found`);
+      else add(seated.has(model.id) ? "fail" : "warn", `launch ${model.id}`, `${missing.join(" and ")} not on PATH${seated.has(model.id) ? "" : " (this model fills no seat)"}`);
     }
   }
   return results;
