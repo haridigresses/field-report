@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import { execFile, spawnSync } from "node:child_process";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import test from "node:test";
+
+const exec = promisify(execFile);
+const cli = path.resolve("bin/fr.mjs");
+
+test("the SessionStart hook prints one line in a registered repo, in each host's shape, and nothing elsewhere", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "fr-hook-"));
+  const repo = path.join(root, "repo"), worktree = path.join(root, "wt"), elsewhere = path.join(root, "elsewhere"), state = path.join(root, "state");
+  await exec("git", ["init", "-q", "-b", "main", repo]);
+  await exec("git", ["-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
+  await exec("git", ["worktree", "add", "-q", "-b", "side", worktree], { cwd: repo });
+  await exec("git", ["init", "-q", elsewhere]);
+  const env = { ...process.env, FIELD_REPORT_STATE_ROOT: state };
+  const hook = (cwd, payload) => spawnSync(process.execPath, [cli, "hook", "session-start"], { cwd, env, input: typeof payload === "string" ? payload : JSON.stringify(payload), encoding: "utf8" });
+
+  assert.deepEqual([hook(repo, {}).status, hook(repo, {}).stdout], [0, ""], "no state yet: nothing, exit 0");
+  await exec(process.execPath, [cli, "project", "add", "sample", "--repo", repo, "--base", "develop"], { env });
+  const line = "Field Report is active for sample (base develop); use the field-report skill.";
+
+  assert.deepEqual(JSON.parse(hook(elsewhere, { cwd: worktree, hook_event_name: "SessionStart" }).stdout), { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: line } });
+  assert.deepEqual(JSON.parse(hook(elsewhere, { hook_event_name: "sessionStart", workspace_roots: [repo] }).stdout), { additional_context: line });
+  assert.deepEqual(JSON.parse(hook(elsewhere, { hookEventName: "SessionStart", workspacePaths: [worktree] }).stdout), { injectSteps: [{ systemMessage: { systemMessage: line } }] });
+  assert.deepEqual(JSON.parse(hook(repo, "").stdout).hookSpecificOutput.additionalContext, line, "with no payload the cwd decides");
+  for (const result of [hook(elsewhere, { cwd: elsewhere }), hook(os.tmpdir(), "not json"), hook(elsewhere, "[1,2]")]) {
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, "", ""]);
+  }
+  await writeFile(path.join(state, "projects", "broken.json"), "{");
+  assert.deepEqual([hook(repo, {}).status, hook(repo, {}).stdout], [0, ""], "a broken state file still exits 0");
+});

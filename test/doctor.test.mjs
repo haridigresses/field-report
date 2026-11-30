@@ -1,13 +1,13 @@
 import "./support/seats.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, chmod, mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 import { defaultProbe, doctor, formatDoctor, launchBinary } from "../src/doctor.mjs";
-import { skillHostDirs, SKILL_NAMES } from "../src/install.mjs";
+import { install } from "../src/install.mjs";
 import { parseConfig } from "../src/seats.mjs";
 
 const exec = promisify(execFile);
@@ -19,41 +19,21 @@ const config = parseConfig({
   seats: { correctness: ["gpt-x"], design: ["gpt-x"], intent: ["claude-x"] }
 });
 
-// Fake reviewer CLIs on a PATH directory.
-async function binaries(home, names) {
-  const dir = path.join(home, "fake-bin");
-  await mkdir(dir, { recursive: true });
-  for (const name of names) { await writeFile(path.join(dir, name), "#!/bin/sh\n"); await chmod(path.join(dir, name), 0o755); }
-  return dir;
-}
-
-async function installedHome() {
+// A temp HOME after install, with fake host CLIs on PATH.
+async function installedHome(binaries = ["codex", "claude", "devin"]) {
   const home = await mkdtemp(path.join(os.tmpdir(), "fr-doctor-"));
-  await mkdir(path.join(home, ".local", "bin"), { recursive: true });
-  await writeFile(path.join(home, ".local", "bin", "fr"), "#!/bin/sh\n");
-  await writeFile(path.join(home, ".local", "bin", "fr-cursor-review"), "#!/bin/sh\n");
-  for (const host of skillHostDirs(home)) {
-    await mkdir(host, { recursive: true });
-    for (const name of SKILL_NAMES) await symlink(path.join(runtimeRoot, "skills", name), path.join(host, name));
-  }
+  const bin = path.join(home, "host-bin");
+  await mkdir(bin);
+  for (const name of binaries) { await writeFile(path.join(bin, name), "#!/bin/sh\n"); await chmod(path.join(bin, name), 0o755); }
+  const env = { PATH: [path.join(home, ".local", "bin"), bin].join(path.delimiter) };
+  await install({ runtimeRoot, home, env, configFile: path.join(home, "config.json") });
   const stateRoot = path.join(home, "state");
   await mkdir(stateRoot);
-  await writeFile(path.join(stateRoot, "config.json"), "{}");
-  return { home, stateRoot };
+  return { home, env, stateRoot };
 }
 
-// Real filesystem; fake CLIs.
-function probeWith(commands) {
-  const real = defaultProbe();
-  return { ...real, run: async (command, args, options) => {
-    if (command === "git") return real.run(command, args, options);
-    const key = `${command} ${args.join(" ")}`;
-    return commands[key] || { code: "ENOENT", stdout: "", stderr: "" };
-  } };
-}
-
-const allCommands = { "gh auth status": { code: 0, stdout: "" } };
-
+// Real filesystem; a signed-in gh.
+const probe = { ...defaultProbe(), run: async (command, args, options) => (command === "gh" ? { code: 0, stdout: "" } : defaultProbe().run(command, args, options)) };
 const byLabel = (results, label) => results.find((item) => item.label === label);
 
 test("launchBinary reads the program a template runs", () => {
@@ -63,36 +43,40 @@ test("launchBinary reads the program a template runs", () => {
 });
 
 test("doctor passes on a fully installed machine", async () => {
-  const { home, stateRoot } = await installedHome();
-  const bin = await binaries(home, ["codex", "claude", "devin"]);
-  const results = await doctor({ runtimeRoot, stateRoot, home, env: { PATH: [path.join(home, ".local", "bin"), bin].join(path.delimiter) }, nodeVersion: "24.1.0", loadConfig: () => config, probe: probeWith(allCommands) });
+  const { home, env, stateRoot } = await installedHome();
+  const results = await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, probe });
   assert.deepEqual(results.filter((item) => item.level !== "ok"), []);
+  for (const label of ["claude hook", "codex hook", "devin hook", "cursor skills", "devin skills"]) assert.equal(byLabel(results, label).level, "ok", label);
+  assert.equal(byLabel(results, "cursor hook"), undefined, "an absent host needs no hook");
   assert.match(formatDoctor(results), /Ready\.$/);
 });
 
-test("doctor fails a seated model whose launch binary is missing and warns on an unseated one", async () => {
-  const { home, stateRoot } = await installedHome();
-  const bin = await binaries(home, ["codex"]);
-  const results = await doctor({ runtimeRoot, stateRoot, home, env: { PATH: [path.join(home, ".local", "bin"), bin].join(path.delimiter) }, nodeVersion: "24.1.0", loadConfig: () => config, probe: probeWith(allCommands) });
+test("doctor fails a missing hook entry, a missing skill link, and a seated model's missing program", async () => {
+  const { home, env, stateRoot } = await installedHome(["codex", "claude"]);
+  await writeFile(path.join(home, ".claude", "settings.json"), "{}");
+  const { rm } = await import("node:fs/promises");
+  await rm(path.join(home, ".cursor", "skills", "brr"));
+  const results = await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, probe });
+  assert.equal(byLabel(results, "claude hook").level, "fail");
+  assert.match(byLabel(results, "cursor skills").detail, /^brr not linked/);
   assert.equal(byLabel(results, "launch gpt-x").level, "ok");
-  assert.equal(byLabel(results, "launch claude-x").level, "fail");
   assert.equal(byLabel(results, "launch spare-x").level, "warn");
-  assert.match(formatDoctor(results), /problem\(s\) to fix/);
+  await rm(path.join(home, "host-bin", "claude"));
+  assert.equal(byLabel(await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, probe }), "launch claude-x").level, "fail");
 });
 
-test("doctor reports an uninstalled machine and a broken config", async () => {
+test("doctor reports an uninstalled machine and names the old config format", async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "fr-doctor-bare-"));
-  const results = await doctor({ runtimeRoot, stateRoot: path.join(home, "state"), home, env: { PATH: "/usr/bin" }, nodeVersion: "18.19.0", loadConfig: () => { throw new Error("Config: schemaVersion must be 2"); }, probe: probeWith({}) });
-  for (const label of ["node", "fr launcher", "state", "config"]) assert.equal(byLabel(results, label).level, "fail", label);
-  assert.equal(byLabel(results, "PATH").level, "warn");
+  const old = () => parseConfig({ schemaVersion: 1, seats: {} });
+  const results = await doctor({ runtimeRoot, stateRoot: path.join(home, "state"), home, env: { PATH: "/usr/bin" }, nodeVersion: "18.19.0", loadConfig: old, probe: { ...probe, run: async () => ({ code: "ENOENT", stdout: "" }) } });
+  for (const label of ["node", "git", "fr", "state", "config", "codex skills"]) assert.equal(byLabel(results, label).level, "fail", label);
+  assert.match(byLabel(results, "config").detail, /old config format .*no migration/);
   assert.equal(byLabel(results, "gh").level, "warn");
-  assert.ok(results.some((item) => item.label.startsWith("skills ") && item.level === "fail"));
 });
 
-test("fr doctor does not create state on an uninitialized machine", async () => {
+test("fr doctor only reads: it creates no state on an uninitialized machine", async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "fr-doctor-cli-"));
   const stateRoot = path.join(home, "state");
   await exec(process.execPath, [path.resolve("bin/fr.mjs"), "doctor"], { env: { ...process.env, HOME: home, FIELD_REPORT_STATE_ROOT: stateRoot } }).catch((error) => assert.match(error.stdout, /FAIL state/));
   await assert.rejects(access(stateRoot));
 });
-

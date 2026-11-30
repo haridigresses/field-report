@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeReview, parseEnvelope } from "../src/envelope.mjs";
@@ -9,6 +10,7 @@ import { ancestorHeads, checkout, commitMessages, crrTarget, diffInventory, gitC
 import { configSource, launchCommand, loadConfig } from "../src/seats.mjs";
 import { createStore, defaultStateRoot, destinationTarget } from "../src/store.mjs";
 import { doctor, formatDoctor } from "../src/doctor.mjs";
+import { payloadDirs, sessionStartOutput } from "../src/hosts.mjs";
 
 const runtimeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const store = createStore();
@@ -34,6 +36,7 @@ fr seats
 fr doctor
 fr ui [--port <n>]
 fr init
+fr hook session-start                         SessionStart hook: one line in a registered repo, else nothing
 
 Seats: ${REVIEW_ROLES.join(", ")}. Field Report prints launch commands; it does not run reviewers, open pull requests, or merge.`;
 }
@@ -260,6 +263,36 @@ async function project(action, positional, flags) {
   throw new Error("Use fr project add|update|list|remove");
 }
 
+async function readStdin() {
+  if (process.stdin.isTTY) return "";
+  return new Promise((resolve) => {
+    let data = "";
+    const done = () => resolve(data);
+    setTimeout(done, 2000).unref();
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => { data += chunk; });
+    process.stdin.on("end", done);
+    process.stdin.on("error", done);
+  });
+}
+
+// One line of fact for a registered repository, nothing elsewhere, and
+// always exit 0 so a host session never fails on Field Report.
+async function sessionStart() {
+  try {
+    let payload = {};
+    try { payload = JSON.parse((await readStdin()).trim() || "{}") || {}; } catch {}
+    if (typeof payload !== "object" || Array.isArray(payload)) payload = {};
+    const projects = await store.projects();
+    for (const dir of payloadDirs(payload, process.cwd())) {
+      const match = await projectFor(projects, dir);
+      if (!match) continue;
+      const line = `Field Report is active for ${match.id} (base ${match.baseBranch}); use the field-report skill.`;
+      return process.stdout.write(`${JSON.stringify(sessionStartOutput(payload, line))}\n`);
+    }
+  } catch {}
+}
+
 async function main() {
   const command = process.argv[2] || "help";
   const { positional, flags } = parse(process.argv.slice(3));
@@ -293,7 +326,7 @@ async function main() {
     const unseated = Object.keys(config.models).filter((id) => !REVIEW_ROLES.some((role) => config.seats[role].includes(id)));
     if (unseated.length) lines.push(`also configured (CRR, or add to a seat): ${unseated.join(", ")}`);
   } else if (command === "doctor") {
-    const results = await doctor({ runtimeRoot, stateRoot: path.resolve(defaultStateRoot()), loadConfig });
+    const results = await doctor({ runtimeRoot, stateRoot: path.resolve(defaultStateRoot()), home: os.homedir(), loadConfig });
     if (results.some((item) => item.level === "fail")) process.exitCode = 1;
     lines = [formatDoctor(results)];
   } else if (command === "ui") {
@@ -302,7 +335,10 @@ async function main() {
     const { startServer } = await import("../src/server.mjs");
     return startServer(port);
   } else if (command === "init") lines = [`Initialized Field Report state at ${await store.init()}`];
-  else throw new Error(`Unknown command: ${command}\n\n${usage()}`);
+  else if (command === "hook") {
+    if (positional[0] !== "session-start") throw new Error("Use fr hook session-start");
+    return sessionStart();
+  } else throw new Error(`Unknown command: ${command}\n\n${usage()}`);
   process.stdout.write(`${lines.join("\n")}\n`);
 }
 
