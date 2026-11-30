@@ -86,7 +86,7 @@ Keep the clone where it is: the binaries and skill links point into it, and `git
 | Devin | `~/.config/devin/config.json` | `hooks.SessionStart[]` | `~/.config/devin/skills` |
 | Antigravity | `~/.gemini/config/plugins/field-report/hooks.json` | `field-report.SessionStart[]` | `~/.gemini/config/plugins/field-report/skills` |
 
-A host is present when its CLI is on PATH or its config folder exists. Each entry runs `~/.local/bin/fr hook session-start`.
+A host is present when its CLI is on PATH or its config folder exists. Each entry runs `~/.local/bin/fr hook session-start`. Outside a registered repo it prints `{}`, which every host treats as nothing to add. Codex runs a new or changed hook only after you trust it: open `codex` and approve it under `/hooks`.
 
 To remove it: `node scripts/uninstall.mjs` removes hook commands that run a program named `fr` with `hook session-start` (other commands in the same group stay), skill links into this checkout, and the two binaries. Hook files, skills folders and host folders left empty by that go too, so nothing left behind makes a host look present. `--purge` also deletes the state folder and the config.
 

@@ -36,7 +36,7 @@ fr seats
 fr doctor
 fr ui [--port <n>]
 fr init
-fr hook session-start                         SessionStart hook: one line in a registered repo, else nothing
+fr hook session-start                         SessionStart hook: one line in a registered repo, else {}
 
 Seats: ${REVIEW_ROLES.join(", ")}. Field Report prints launch commands; it does not run reviewers, open pull requests, or merge.`;
 }
@@ -334,7 +334,8 @@ async function readStdin() {
   });
 }
 
-// One line of fact for a registered repository, nothing elsewhere, and
+// One line of fact for a registered repository, an empty JSON object
+// elsewhere (some hosts parse stdout as JSON and reject an empty one), and
 // always exit 0 so a host session never fails on Field Report.
 async function sessionStart() {
   try {
@@ -349,6 +350,7 @@ async function sessionStart() {
       return process.stdout.write(`${JSON.stringify(sessionStartOutput(payload, line))}\n`);
     }
   } catch {}
+  process.stdout.write("{}\n");
 }
 
 async function main() {

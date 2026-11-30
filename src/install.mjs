@@ -96,6 +96,7 @@ export async function install({ runtimeRoot, home, env, execPath = process.execP
     await writeJsonFile(file, addOurEntry(root, host, frBin));
     if (host.manifest && !(await exists(path.join(home, host.manifest)))) await writeJsonFile(path.join(home, host.manifest), AGY_MANIFEST);
     lines.push(`added the ${host.id} SessionStart entry to ${file}`);
+    if (host.id === "codex") lines.push("  Codex runs a changed hook only after you trust it: open codex and approve it under /hooks.");
   }
   if (!hosts.length) lines.push(`no agent host found (${HOSTS.map((host) => host.binary).join(", ")}); no skills or hooks installed`);
   try {
