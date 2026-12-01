@@ -67,10 +67,12 @@ test("a seat's review of an earlier head carries forward, bounded by the ancesto
   assert.match(evaluateMrr({ target, entries, ancestors: new Map([[head, 0]]) }).reasons.join(" "), /missing design review/);
 });
 
-test("the reviewed commit nearest HEAD decides a seat, whatever order reviews were recorded in", () => {
+test("the reviewed commit nearest HEAD is a seat's evidence, but a finding no later review resolved still blocks", () => {
   const ancestors = new Map([[head, 0], [older, 1]]);
   const entries = [review("design"), review("design", { brief: { head: older }, verdict: "NO_GO", findings: ["Old defect"] }), review("correctness"), review("intent")];
-  assert.equal(evaluateMrr({ target, entries, ancestors }).ready, true);
+  const gate = evaluateMrr({ target, entries, ancestors });
+  assert.equal(gate.seats.design.review.verdict, "GO", "HEAD's review is the evidence");
+  assert.match(gate.reasons.join(" "), /design has open findings from an earlier review; rerun this seat to account for them.*F1: Old defect/, "a GO that never saw F1 doesn't clear it");
 });
 
 test("a NO_GO blocks until the seat reviews a newer head or the user accepts the finding", () => {

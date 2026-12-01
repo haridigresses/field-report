@@ -66,37 +66,39 @@ export function findingLedger(entries) {
   return ledger;
 }
 
-// A seat is decided by its reviewed commit nearest HEAD among HEAD and its
-// ancestors back to the merge base. On that head, any NO_GO finding the user
-// has not accepted blocks. A review of an earlier head carries forward.
-// A seat that runs only when asked for is decided by its latest recorded
-// review on the branch instead, so a rebase or amend can't drop its open NO_GO.
-// A reused branch name inherits it too, as the skill's "new work, new branch
-// name" advice expects.
+// A seat's outstanding findings, across every review it recorded on the
+// branch, whatever the history now holds: each review adds its new findings,
+// and a rerun drops the IDs it resolved. Still-present IDs stay.
+function outstanding(reviews, ledger) {
+  const open = new Map();
+  for (const review of reviews) {
+    for (const id of review.resolved || []) open.delete(id);
+    for (const finding of ledger.filter((item) => item.briefId === review.briefId)) open.set(finding.id, finding);
+  }
+  return [...open.values()];
+}
+
+// A seat's evidence is its reviewed commit nearest HEAD among HEAD and its
+// ancestors back to the merge base; a review of an earlier head carries
+// forward. Its findings are the branch's outstanding ones, so a rebase or
+// amend can't drop them, and any the developer hasn't accepted block. (A
+// reused branch name inherits them too, as "new work, new branch name"
+// expects.)
 export function seatStatus(entries, role, { target, ancestors, ledger = findingLedger(entries) }) {
-  const heads = OPTIONAL_ROLES.includes(role) ? recency(entries, role) : ancestors || new Map([[target.head, 0]]);
-  const mine = mrrReviews(entries).filter((review) => review.role === role && heads.has(review.head));
-  if (!mine.length) return { role, state: "missing", open: [], accepted: [] };
-  const head = mine.reduce((best, review) => (heads.get(review.head) < heads.get(best) ? review.head : best), mine[0].head);
-  const onHead = mine.filter((review) => review.head === head);
+  const heads = ancestors || new Map([[target.head, 0]]);
+  const all = mrrReviews(entries).filter((review) => review.role === role);
   const acceptance = new Map(entries.filter((entry) => entry.type === "accept").map((entry) => [entry.findingId, entry]));
   const open = [];
   const accepted = [];
-  for (const review of onHead.filter((item) => item.verdict === "NO_GO")) {
-    // A still-present prior finding keeps its ID.
-    for (const finding of ledger.filter((item) => item.briefId === review.briefId || review.stillPresent?.includes(item.id))) {
-      if (acceptance.has(finding.id)) accepted.push({ ...finding, acceptance: acceptance.get(finding.id) });
-      else open.push(finding);
-    }
+  for (const finding of outstanding(all, ledger)) {
+    if (acceptance.has(finding.id)) accepted.push({ ...finding, acceptance: acceptance.get(finding.id) });
+    else open.push(finding);
   }
+  const mine = all.filter((review) => heads.has(review.head));
+  if (!mine.length) return { role, state: "missing", head: all.at(-1)?.head ?? null, open, accepted };
+  const head = mine.reduce((best, review) => (heads.get(review.head) < heads.get(best) ? review.head : best), mine[0].head);
+  const onHead = mine.filter((review) => review.head === head);
   return { role, state: open.length ? "blocked" : "satisfied", head, carried: head !== target.head, review: onHead.at(-1), open, accepted };
-}
-
-// Each head the seat reviewed, the most recently recorded first.
-function recency(entries, role) {
-  const heads = new Map();
-  for (const review of mrrReviews(entries).filter((item) => item.role === role).reverse()) if (!heads.has(review.head)) heads.set(review.head, heads.size);
-  return heads;
 }
 
 // One review per seat per exact head: a second look at the same code would
@@ -116,12 +118,15 @@ export function evaluateMrr({ target, entries, ancestors }) {
   for (const role of OPTIONAL_ROLES) {
     const seat = seatStatus(entries, role, { target, ancestors, ledger });
     if (seat.state !== "missing") seats[role] = { ...seat, optional: true };
+    else if (seat.open.length) seats[role] = { ...seat, state: "blocked", carried: true, optional: true };
   }
   const reasons = [];
   const notes = [];
   for (const seat of Object.values(seats)) {
     const open = seat.open.map((finding) => `${finding.id}: ${finding.text}`).join(" | ");
-    if (seat.state === "missing") reasons.push(`missing ${seat.role} review`);
+    if (seat.state === "missing") reasons.push(`missing ${seat.role} review${open ? `; its open findings carry over: ${open}` : ""}`);
+    // Findings from a review that isn't the seat's evidence (rewritten away, or never seen by its GO).
+    else if (seat.state === "blocked" && seat.review?.verdict !== "NO_GO") reasons.push(`${seat.role} has open findings from an earlier review; rerun this seat to account for them, or record the user's acceptance (fr accept): ${open}`);
     else if (seat.state === "blocked" && seat.carried) reasons.push(`${seat.role} NO_GO at ${short(seat.head)}; rerun this seat after the fix: ${open}`);
     else if (seat.state === "blocked") reasons.push(`${seat.role} NO_GO on this head; fix on a new head and rerun this seat, or record the user's acceptance (fr accept): ${open}`);
     else {
