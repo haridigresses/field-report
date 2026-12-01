@@ -24,6 +24,7 @@ fr crr [--model <id>]                         brief a review of the staged tree
 fr crr --record <file> [--brief <id>] [--model <id>]
 fr mrr [--seats <seat,...>] [--model <id>]
 fr mrr --record <file> [--brief <id>] [--model <id>]
+fr trr                                        a cold, unrecorded TRR brief and a launch command per configured model
 fr status                                     CRR and MRR for this branch
 fr gate open                                  READY, CARRIED or BLOCKED for MRR
 fr gate bots                                  MRR plus the PR's checks and review threads
@@ -294,6 +295,41 @@ async function mrr(flags) {
   return lines;
 }
 
+// TRR is fully cold: the rubric and the diff, nothing else. It isn't recorded.
+const TRR_RUBRIC = `Do not review correctness, tests, or security except where they exist only to support unjustified machinery.
+1. Is any of this overengineering, or variance in product assumptions the developer did not specify or request?
+2. Is this the simplest possible shape of implementation?
+3. If you came into this in a vacuum, what would you slash / simplify / streamline, where the juice is not worth the squeeze, or a product decision is unnecessary and adds cruft or layers of logic that are not justified?
+4. For that simpler shape: stay on this branch, or rebuild? Say which, and why. Stay on this branch only if the current commits can be edited into that shape. Call for a rebuild if the accumulated mechanism should be discarded and started over.
+Separate blockers-to-slash from optional taste. Do not invent product decisions.
+Stay read-only and do not use MCP servers. Reply in prose.`;
+
+async function trr() {
+  const { project } = await context();
+  const target = await mrrTarget(project);
+  const id = randomUUID().slice(0, 8);
+  const fullDiff = await diffText(target);
+  const embedded = Buffer.byteLength(fullDiff) <= MAX_EMBEDDED_DIFF;
+  const prompt = [
+    embedded
+      ? "Independently assess the exact diff below as if you had never seen the branch, the author's conversation, or prior reviews. You don't need to run git; read any file in the checkout for context."
+      : `Independently assess the exact diff as if you had never seen the branch, the author's conversation, or prior reviews. Inspect it with this read-only command:\n${inspectCommand(target)}\nRead any file in the checkout for context.`,
+    TRR_RUBRIC,
+    ...(embedded ? [`The diff (${short(target.baseHead)}..${short(target.head)}):\n\n${fenced(fullDiff, "diff")}`] : [])
+  ].join("\n\n");
+  const files = await store.writePrompt(`trr-${id}`, `${prompt}\n`);
+  const lines = [`TRR of ${target.branch} at ${short(target.head)} against origin/${project.baseBranch} (${short(target.baseHead)}), not recorded`, `  prompt: ${files.prompt}`,
+    ...(embedded ? [] : [`  diff: too large to embed (${Math.round(Buffer.byteLength(fullDiff) / 1024)} KB); the prompt gives the git diff command instead`])];
+  // Every configured model that runs read-only; first-use models need a sandbox.
+  const models = Object.values(loadConfig().models).filter((model) => !model.launch.includes("{sandbox}"));
+  for (const model of models) {
+    const output = files.output.replace(/\.out$/, `-${model.id}.out`);
+    lines.push(`${model.id}:`, `  output: ${output}`, `  launch: ${launchCommand(model.id, { prompt: files.prompt, output, repo: target.repoRoot, diff: inspectCommand(target) })}`);
+  }
+  lines.push("Run each launch command and present each writeup, with its stay-or-rebuild call, under its own heading. Nothing is recorded.");
+  return lines;
+}
+
 async function record(kind, flags) {
   const { project, state } = await context();
   const file = path.resolve(text(flags, "record", `Specify --record <reviewer output file>`));
@@ -513,6 +549,7 @@ async function main() {
   if (["help", "--help", "-h"].includes(command)) lines = [usage()];
   else if (command === "crr") lines = flags.record != null ? await record("crr", flags) : await crr(flags);
   else if (command === "mrr") lines = flags.record != null ? await record("mrr", flags) : await mrr(flags);
+  else if (command === "trr") lines = await trr();
   else if (command === "status") lines = await status();
   else if (command === "gate") lines = await gate(positional[0]);
   else if (command === "skip") {

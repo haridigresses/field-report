@@ -1,4 +1,4 @@
-import "./seats-config.mjs";
+import { EXAMPLE_SEATS } from "./seats-config.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { access, appendFile, chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
@@ -396,4 +396,23 @@ test("gate open notes a missing CRR without blocking, old decisions are ignored,
   assert.match(open, /- no CRR recorded on this branch \(this does not block\)/);
   await git(["remote", "remove", "origin"], ctx.repo);
   assert.match(await frFails(["mrr"], ctx.repo, ctx.state), /fr: MRR needs origin\/main to compare against: add an origin remote and run git fetch$/m);
+});
+
+test("fr trr writes a cold brief, the rubric and the diff only, with a launch command per read-only model, and records nothing", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  say(ctx, "Make the README say feature.");
+  await writeFile(path.join(ctx.root, "prs.json"), JSON.stringify([{ number: 7, body: "The spec" }]));
+  const output = await fr(["trr"], ctx.repo, ctx.state);
+  assert.match(output, /^TRR of feature at \w+ against origin\/main \(\w+\), not recorded$/m);
+  const config = JSON.parse(await readFile(EXAMPLE_SEATS, "utf8"));
+  const readOnly = Object.keys(config.models).filter((id) => !config.models[id].launch.includes("{sandbox}"));
+  assert.deepEqual([...output.matchAll(/^([\w.-]+):$/gm)].map((match) => match[1]), readOnly);
+  assert.equal((output.match(/^  launch: export FIELD_REPORT_REVIEW=1 && cd /gm) || []).length, readOnly.length);
+  const prompt = await readFile(output.match(/^  prompt: (.+)$/m)[1], "utf8");
+  assert.match(prompt, /^Independently assess the exact diff below as if you had never seen the branch/);
+  assert.match(prompt, /4\. For that simpler shape: stay on this branch, or rebuild\?/);
+  assert.match(prompt, /```diff\ndiff --git a\/README\.md b\/README\.md\n[\s\S]*\+feature\n```\n$/);
+  assert.doesNotMatch(prompt, /The spec|Make the README|Body explains why|briefId/, "no spec, messages, commits or record contract");
+  assert.doesNotMatch(await readFile(path.join(ctx.state, "branches", "sample", "feature.jsonl"), "utf8").catch(() => ""), /trr/);
 });
