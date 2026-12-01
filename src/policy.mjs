@@ -1,4 +1,4 @@
-import { REVIEW_ROLES } from "./seats.mjs";
+import { OPTIONAL_ROLES, REVIEW_ROLES } from "./seats.mjs";
 
 const SCORE_KEYS = ["mergeReadiness", "structuralRisk", "implementationQuality", "evidenceConfidence", "outcomeConfidence"];
 
@@ -88,6 +88,12 @@ export function assertSeatOpen(entries, role, head) {
 export function evaluateMrr({ target, entries, ancestors }) {
   const ledger = findingLedger(entries);
   const seats = Object.fromEntries(REVIEW_ROLES.map((role) => [role, seatStatus(entries, role, { target, ancestors, ledger })]));
+  // A seat that runs only when asked for counts once it has run: its NO_GO
+  // blocks like any other, but it never has to see HEAD.
+  for (const role of OPTIONAL_ROLES) {
+    const seat = seatStatus(entries, role, { target, ancestors, ledger });
+    if (seat.state !== "missing") seats[role] = { ...seat, optional: true };
+  }
   const reasons = [];
   const notes = [];
   for (const seat of Object.values(seats)) {
@@ -108,7 +114,7 @@ export function evaluateMrr({ target, entries, ancestors }) {
 // Agents act on the first word, so a READY that rests on carried reviews says so there.
 export function readyLabel(gate) {
   if (!gate.ready) return "BLOCKED";
-  const carried = Object.values(gate.seats).filter((seat) => seat.carried).map((seat) => seat.role);
+  const carried = Object.values(gate.seats).filter((seat) => seat.carried && !seat.optional).map((seat) => seat.role);
   return carried.length ? `READY (carried; not reviewed on this HEAD by: ${carried.join(", ")}; rerun them before opening a pull request)` : "READY on this HEAD";
 }
 

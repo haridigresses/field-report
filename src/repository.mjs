@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { mkdir, rm } from "node:fs/promises";
+import path from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
@@ -93,8 +95,26 @@ export async function diffInventory(target) {
   return { files, additions, deletions };
 }
 
-export async function commitMessages(target) {
-  return run("git", ["log", "--reverse", "--format=- %h %s%n%w(0,2,2)%b", `${target.baseHead}..${target.head}`], target.repoRoot);
+// A fresh shallow clone of the target's branch at <dir>/repo, for first-use.
+// It refuses a clone whose HEAD isn't the reviewed head.
+export async function cloneHead(target, dir) {
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  const repo = path.join(dir, "repo");
+  await run("git", ["clone", "-q", "--depth", "1", "--single-branch", "--branch", target.branch, `file://${target.repoRoot}`, repo], dir, 120_000);
+  // No way back: without an origin, nothing in the sandbox can push to the real repository.
+  await run("git", ["remote", "remove", "origin"], repo);
+  const head = await run("git", ["rev-parse", "HEAD"], repo);
+  if (head !== target.head) throw new Error(`The first-use clone is at ${head.slice(0, 12)}, not the reviewed head ${target.head.slice(0, 12)}`);
+  return dir;
+}
+
+// The branch's open pull request, whose description is the spec, or null.
+export async function openPullRequest(project, branch, cwd = process.cwd()) {
+  const args = ["pr", "list", "--head", branch, "--state", "open", "--json", "number,body", "--limit", "1"];
+  if (project.githubRepo) args.push("--repo", project.githubRepo);
+  const [pr] = JSON.parse(await run("gh", args, cwd));
+  return pr ? { number: pr.number, body: pr.body || "" } : null;
 }
 
 // Commits in baseHead..head (HEAD itself included), mapped to how far behind

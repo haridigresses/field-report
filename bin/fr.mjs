@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { copyFile, readFile, realpath } from "node:fs/promises";
+import { access, copyFile, readFile, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeReview, parseEnvelope } from "../src/envelope.mjs";
 import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, openReasons, readyLabel, REVIEW_ROLES, seatStatus, validateReview } from "../src/policy.mjs";
-import { ancestorHeads, branchAt, checkout, commitMessages, crrTarget, diffInventory, diffText, gitCommonDir, inspectCommand, mrrTarget, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
-import { configPath, configSource, launchCommand, loadConfig } from "../src/seats.mjs";
+import { ancestorHeads, branchAt, checkout, cloneHead, crrTarget, diffInventory, diffText, gitCommonDir, inspectCommand, mrrTarget, openPullRequest, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
+import { configPath, configSource, launchCommand, loadConfig, SEAT_ROLES } from "../src/seats.mjs";
 import { createStore, defaultStateRoot, destinationTarget } from "../src/store.mjs";
 import { doctor, formatDoctor } from "../src/doctor.mjs";
 import { HOSTS, payloadDirs, sessionStartOutput } from "../src/hosts.mjs";
@@ -22,12 +22,11 @@ function usage() {
 
 fr crr [--model <id>]                         brief a review of the staged tree
 fr crr --record <file> [--brief <id>] [--model <id>]
-fr mrr [--seat <seat>] [--model <id>] [--notes <text>] [--brr <plan path>]
-fr mrr --record <file> [--brief <id>] [--seat <seat>] [--model <id>]
-fr status                                     CRR, MRR, decisions for this branch
+fr mrr [--seats <seat,...>] [--model <id>]
+fr mrr --record <file> [--brief <id>] [--model <id>]
+fr status                                     CRR and MRR for this branch
 fr gate open                                  READY or BLOCKED for MRR
 fr gate bots                                  MRR plus the PR's checks and review threads
-fr decide <decision text>
 fr accept --finding <F-id> --reason <text> --actor <who>
 fr project add <id> --repo <path> [--label <label>] [--github owner/repo] [--base main] [--todos github|linear|notion|ref] [--todos-reference <text>] [--plans repo|linear|notion|ref] [--plans-reference <text>]
 fr project update <id> [same flags] [--clear-todos-reference] [--clear-plans-reference]
@@ -39,14 +38,14 @@ fr ui [--port <n>]
 fr hook session-start                         SessionStart hook: one line in a registered repo, else {}
 fr hook prompt-submit <host>                  prompt-submit hook: keeps the developer's message in a registered repo
 
-Seats: ${REVIEW_ROLES.join(", ")}. Field Report prints launch commands; it does not run reviewers, open pull requests, or merge.`;
+Seats: ${REVIEW_ROLES.join(", ")} on every MRR; ${SEAT_ROLES.filter((role) => !REVIEW_ROLES.includes(role)).join(", ")} when asked for. Field Report prints launch commands; it does not run reviewers, open pull requests, or merge.`;
 }
 
 // The flags each command takes: valued ones need a value, the rest take none.
 const PROJECT_FLAGS = { valued: ["repo", "label", "github", "base", "todos", "todos-reference", "plans", "plans-reference"], bare: ["clear-todos-reference", "clear-plans-reference"] };
 const FLAGS = {
   crr: { valued: ["model", "record", "brief"] },
-  mrr: { valued: ["seat", "model", "notes", "brr", "record", "brief"] },
+  mrr: { valued: ["seats", "model", "record", "brief"] },
   accept: { valued: ["finding", "reason", "actor"] },
   "project add": PROJECT_FLAGS,
   "project update": PROJECT_FLAGS,
@@ -98,13 +97,19 @@ async function context() {
 const RUBRIC = {
   crr: "CRR: is this commit competent, and are there gaps the author should fix before keeping it? Stay short.",
   correctness: "Correctness seat: bugs, security, data integrity, error paths, regressions, and whether the tests cover them.",
-  design: "Design seat: how the change is built. Is each piece needed, is it the simplest mechanism, does it respect existing boundaries, and would you pick this mechanism from scratch?",
-  intent: "Intent seat: what the change does. Does it do what the commit messages, notes and user decisions ask, and only that? Look for assumed requirements nobody stated, scope beyond the request, and behavior a user would not expect."
+  design: `Design seat: ask these questions of the diff, against the approved spec below.
+1. Is any of this overengineering, or variance in product assumptions the developer did not specify or request?
+2. Is this the simplest possible shape of implementation?
+3. If you came into this in a vacuum, what would you slash / simplify / streamline, where the juice is not worth the squeeze, or a product decision is unnecessary and adds cruft or layers of logic that are not justified?
+A piece the spec asks for is needed: judge how it is built, not whether it should exist. Do not invent product decisions.`,
+  intent: "Intent seat: compare the diff against the approved spec and the developer's own messages below. Does the change do what they ask, and only that? Look for requirements nobody stated, scope beyond the request, and behavior a user would not expect."
 };
 
 // Briefs carry the diff itself, so reviewers never need git. Past this size
 // the brief gives the git command instead.
 const MAX_EMBEDDED_DIFF = 300 * 1024;
+// Intent briefs carry the most recent captured messages up to this size.
+const CAPTURE_WINDOW = 200 * 1024;
 
 function fenced(text, language) {
   const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
@@ -112,7 +117,47 @@ function fenced(text, language) {
   return `${fence}${language}\n${text.replace(/\n?$/, "\n")}${fence}`;
 }
 
-function reviewPrompt(project, brief, { inventory, decisions, intent, diff }) {
+function recentCaptures(captures) {
+  const kept = [];
+  let size = 0;
+  for (const entry of [...captures].reverse()) {
+    size += Buffer.byteLength(entry.message) + Buffer.byteLength(entry.replyTail || "");
+    if (kept.length && size > CAPTURE_WINDOW) break;
+    kept.unshift(entry);
+  }
+  return kept;
+}
+
+// Each message with when and on which branch it was sent, and the end of the
+// agent message it answers, or a line saying the host didn't give it.
+function renderCaptures(captures) {
+  return captures.map((entry) => [
+    `### ${entry.at}, sent from branch ${entry.branch || "unknown"}`,
+    ...(entry.replyTail ? [`The agent's message it answers ended:\n${fenced(entry.replyTail, "text")}`] : []),
+    ...(entry.noTranscript ? [`The host (${entry.host}) gave no transcript, so the agent's message this answers isn't shown.`] : []),
+    `The developer wrote:\n${fenced(entry.message, "text")}`
+  ].join("\n")).join("\n\n");
+}
+
+// The spec section of a design or intent brief.
+function specSection(role, spec) {
+  if (spec.body) return `The approved spec: the description of pull request #${spec.number}.\n${fenced(spec.body, "markdown")}`;
+  const without = role === "intent" ? "Work from the developer's messages, and say in the summary that there was no spec." : "Ask the questions of the diff alone, and say in the summary that there was no spec.";
+  return `There is no spec for this branch: ${spec.missing}. ${without}`;
+}
+
+// A seat's rerun checks its own open findings and leaves accepted ones alone.
+function earlierFindings(brief) {
+  const list = (findings) => findings.map((finding) => `- ${finding.id}: ${finding.text}`).join("\n");
+  return [
+    ...(brief.accepted?.length ? [`This seat's findings from an earlier review that the developer accepted. They are accepted; don't re-raise them:\n${list(brief.accepted)}`] : []),
+    ...(brief.prior?.length ? [`This seat's open findings from an earlier head. Check whether the current target addresses each; any that remain are findings again:\n${list(brief.prior)}`] : [])
+  ];
+}
+
+const RETURN_REVIEW = (brief) => `Return only one JSON object, with no Markdown fences, containing: briefId="${brief.id}", verdict=GO|NO_GO, findings as a string array, unresolved as a string array, questions as a string array (each may be empty), summary, scores {mergeReadiness, structuralRisk, implementationQuality, evidenceConfidence, outcomeConfidence} with each an integer 0-100, and simplerPath: a simpler way to get the same result, or that none was found.`;
+
+function reviewPrompt(project, brief, { inventory, diff, spec, captures }) {
   const target = brief.kind === "crr" ? `staged tree ${brief.tree} on top of ${brief.head}` : `head ${brief.head} against merge base ${brief.baseHead}`;
   const files = inventory.files.map((file) => `- ${file}`).join("\n") || "- none listed";
   const sections = [
@@ -122,51 +167,68 @@ function reviewPrompt(project, brief, { inventory, decisions, intent, diff }) {
       ? `The diff is too large to include here. Inspect it with this read-only command:\n${inspectCommand(brief)}\nRead any file in the checkout for context.`
       : "The change under review is the exact diff at the end of this brief, after the return instructions. You don't need to run git; read any file in the checkout for context.",
     `Changed files (${inventory.files.length}; +${inventory.additions} −${inventory.deletions}):\n${files}`,
-    "Judge the change against the repository's spec (its README and any spec documents it names) and the recorded decisions below. For each piece, ask whether it should exist before asking whether it is built correctly.",
+    "Try to falsify the change. Judge it against the repository's own documentation (its README and the documents it names). A spec, where one is given, is context, not a limit on what to look at.",
     "Stay read-only. Do not run fr, use MCP servers, or ask for the author's conversation; the diff and the files in the checkout are your evidence. Do not defer to the author's framing, passing tests, or other reviewers."
   ];
-  if (brief.kind === "mrr") sections.push("Findings are defects that should block this change: bugs, broken invariants, security or data problems, a piece that should not exist, or a change too broad to assess. Weigh likelihood and blast radius; an unlikely edge case that fails safely belongs in the summary. If accepting the change depends on a product choice the user hasn't made, put it in questions as a plain question for the user; a question alone is not a NO_GO, and do not pick the answer.");
+  if (brief.kind === "mrr") sections.push("Findings are defects that should block this change: bugs, broken invariants, security or data problems, a piece that should not exist, or a change too broad to assess. Weigh likelihood and blast radius; an unlikely edge case that fails safely belongs in the summary. If accepting the change depends on a product choice the developer hasn't made, put it in questions as a plain question for the developer; a question alone is not a NO_GO, and do not pick the answer.");
   sections.push("Put deferred scope, optional improvements, and other nonblocking observations in the summary, not findings. A GO with observations is valid. Do not modify the candidate.");
-  if (decisions.length) sections.push(`Decisions recorded by the agent for this branch. Check them against the change; they never put any part of the diff out of review:\n${decisions.map((entry) => `- ${entry.text}`).join("\n")}`);
-  if (brief.accepted?.length) sections.push(`This seat's findings from an earlier review that the user accepted. They are accepted by the user; don't re-raise them:\n${brief.accepted.map((finding) => `- ${finding.id}: ${finding.text}`).join("\n")}`);
-  if (brief.prior?.length) sections.push(`This seat's open findings from an earlier head. Check whether the current target addresses each; any that remain are findings again:\n${brief.prior.map((finding) => `- ${finding.id}: ${finding.text}`).join("\n")}`);
-  if (intent?.commits) sections.push(`Commit messages:\n${intent.commits}`);
-  if (intent?.notes) sections.push(`Author's notes:\n${intent.notes}`);
-  if (intent?.plan) sections.push(`Build plan (${intent.plan.path}):\n${intent.plan.text}`);
-  sections.push(`Return only one JSON object, with no Markdown fences, containing: briefId="${brief.id}", verdict=GO|NO_GO, findings as a string array, unresolved as a string array, questions as a string array (each may be empty), summary, scores {mergeReadiness, structuralRisk, implementationQuality, evidenceConfidence, outcomeConfidence} with each an integer 0-100, and simplerPath: a simpler way to get the same result, or that none was found.`);
+  if (spec) sections.push(specSection(brief.role, spec));
+  if (brief.role === "intent") sections.push(captures.length
+    ? `The developer's own messages, captured as they were sent from sessions in this repository, oldest first. Each is labelled with the branch it was sent from; use the ones that bear on this branch. The end of the agent message each one answers is there so short replies make sense; it is not the developer's view.\n\n${renderCaptures(captures)}`
+    : "No messages from the developer were captured for this repository. Say so in the summary.");
+  sections.push(...earlierFindings(brief), RETURN_REVIEW(brief));
   // The diff goes last, so a reviewer that truncates a long brief still has the contract.
   if (diff != null) sections.push(`The diff under review (${short(brief.baseHead)}..${short(brief.tree || brief.head)}):\n\n${fenced(diff, "diff")}`, `Reminder: return only the JSON object described above, with briefId="${brief.id}".`);
   return `${sections.join("\n\n")}\n`;
 }
 
-// Decisions stay with the branch name; new work goes on a new branch name.
-const decisionsOf = (entries) => entries.filter((entry) => entry.type === "decision");
+// First-use gets the repository at HEAD and nothing else.
+function firstUsePrompt(brief, sandbox) {
+  return `${[
+    `Try out the project in ${sandbox}/repo, a fresh clone at commit ${brief.head}, as someone who has just come across it. You are the first-use reviewer${brief.model ? ` (${brief.model})` : ""} for brief ${brief.id}.`,
+    "Work out from the repository what it is for, then use it for that purpose the way a new user would: set it up, run it, and try its main job on a small sample you make yourself.",
+    `Work only inside ${sandbox}; you may write anything there, including sample repositories or files. Use the repository's own build, not a copy of it that may already be installed on this machine. Don't use MCP servers or ask anyone for help; the repository is all you have.`,
+    "Report where you got stuck, what you had to guess, and whether you would use it.",
+    "Findings are problems a user would hit: a step that fails, instructions that are wrong or missing, an error that doesn't say what to do. Each one blocks. Matters of taste belong in the summary. A GO with notes is valid.",
+    ...earlierFindings(brief),
+    RETURN_REVIEW(brief)
+  ].join("\n\n")}\n`;
+}
 
-// Writes the prompt and records the brief. An unrecorded brief for the same
-// seat, target and model is reused, with its prompt rewritten so new notes,
-// plans and decisions take effect, and briefing twice never leaves two open
-// briefs to choose between.
-async function brief(project, target, { role, model, prior = [], accepted = [], intent = null }) {
+// Records a brief and writes its prompt. An unrecorded brief for the same
+// seat, target and model is reused with its prompt rewritten, so briefing
+// twice never leaves two open briefs to choose between.
+async function brief(project, target, { role, model, fields = {}, prompt, sandboxed = false }) {
   const entries = await store.log(project.id, target.branch);
   const recorded = new Set(entries.filter((entry) => entry.type === "review").map((entry) => entry.briefId));
   const open = entries.find((entry) => entry.type === "brief" && !recorded.has(entry.id) && entry.kind === target.kind && entry.role === role && entry.head === target.head && entry.baseHead === target.baseHead && entry.tree === target.tree && (entry.model ?? null) === (model ?? null));
-  const value = { type: "brief", id: open?.id || randomUUID().slice(0, 8), kind: target.kind, role, model, branch: target.branch, head: target.head, baseHead: target.baseHead, ...(target.tree ? { tree: target.tree } : {}), ...(prior.length ? { prior } : {}), ...(accepted.length ? { accepted } : {}) };
-  const decisions = decisionsOf(entries);
+  const value = { type: "brief", id: open?.id || randomUUID().slice(0, 8), kind: target.kind, role, model, branch: target.branch, head: target.head, baseHead: target.baseHead, ...(target.tree ? { tree: target.tree } : {}), ...fields };
+  // First-use works in a fresh clone, removed when its review is recorded. A
+  // reused brief keeps its clone: a reviewer may be working in it.
+  const sandbox = !sandboxed ? null
+    : open?.sandbox && await access(open.sandbox).then(() => true, () => false) ? open.sandbox
+    : await cloneHead(target, path.join(store.root, "sandboxes", value.id));
+  const notes = [];
+  const files = await store.writePrompt(value.id, await prompt(value, { sandbox, notes }));
+  const launch = model ? launchCommand(model, { ...files, repo: target.repoRoot, diff: inspectCommand(value), sandbox }) : null;
+  if (!open) await store.append(project.id, target.branch, { ...value, prompt: files.prompt, ...(sandbox ? { sandbox } : {}) });
+  return [`${role}: brief ${value.id}${open ? " (already open; prompt refreshed)" : ""}${model ? `, model ${model}` : ""}`, `  prompt: ${files.prompt}`, `  output: ${files.output}`,
+    ...(sandbox ? [`  sandbox: ${sandbox}`] : []), ...notes, ...(launch ? [`  launch: ${launch}`] : [])];
+}
+
+// A review brief carries the diff unless it is too large.
+const reviewBrief = (project, target, extra = {}) => async (value, { notes }) => {
   const fullDiff = await diffText(target);
   const diff = Buffer.byteLength(fullDiff) > MAX_EMBEDDED_DIFF ? null : fullDiff;
-  const files = await store.writePrompt(value.id, reviewPrompt(project, value, { inventory: await diffInventory(target), decisions, intent, diff }));
-  if (!open) await store.append(project.id, target.branch, { ...value, prompt: files.prompt });
-  const launch = model ? launchCommand(model, { ...files, repo: target.repoRoot, diff: inspectCommand(value) }) : null;
-  return [`${role}: brief ${value.id}${open ? " (already open; prompt refreshed)" : ""}${model ? `, model ${model}` : ""}`, `  prompt: ${files.prompt}`, `  output: ${files.output}`,
-    ...(diff == null ? [`  diff: too large to embed (${Math.round(Buffer.byteLength(fullDiff) / 1024)} KB); the prompt gives the git diff command instead`] : []),
-    ...(launch ? [`  launch: ${launch}`] : [])];
-}
+  if (diff == null) notes.push(`  diff: too large to embed (${Math.round(Buffer.byteLength(fullDiff) / 1024)} KB); the prompt gives the git diff command instead`);
+  return reviewPrompt(project, value, { inventory: await diffInventory(target), diff, captures: [], ...extra });
+};
 
 async function crr(flags) {
   const { project } = await context();
   const target = await crrTarget();
   // CRR accepts any model; a configured one also gets its launch command.
-  const lines = await brief(project, target, { role: "crr", model: optional(flags, "model") });
+  const lines = await brief(project, target, { role: "crr", model: optional(flags, "model"), prompt: reviewBrief(project, target) });
   lines.unshift(`CRR of the staged tree ${short(target.tree)} on ${target.branch}`);
   lines.push(lines.some((line) => line.startsWith("  launch: "))
     ? "Run the launch command, or hand the prompt file to a fresh subagent with no MCP servers. Then record the result: fr crr --record <output> [--brief <id>] [--model <id>]"
@@ -174,31 +236,56 @@ async function crr(flags) {
   return lines;
 }
 
+// The spec is the description of the branch's open pull request. A failed
+// lookup is a warning, and the briefs go out saying there is no spec.
+async function readSpec(project, target, lines) {
+  try {
+    const pr = await openPullRequest(project, target.branch, target.repoRoot);
+    if (!pr) return { missing: "no open pull request was found for it" };
+    if (!pr.body.trim()) return { missing: `pull request #${pr.number} has no description` };
+    lines.push(`Spec: the description of pull request #${pr.number}.`);
+    return pr;
+  } catch (error) {
+    lines.push(`Warning: could not read the pull request for ${target.branch}, so the briefs have no spec: ${error.message.split("\n")[0]}`);
+    return { missing: "its pull request could not be read" };
+  }
+}
+
 async function mrr(flags) {
   const { project } = await context();
   const target = await mrrTarget(project);
+  const config = loadConfig();
   const entries = await store.log(project.id, target.branch);
-  const seat = optional(flags, "seat");
-  if (seat && !REVIEW_ROLES.includes(seat)) throw new Error(`Seats are ${REVIEW_ROLES.join(", ")}`);
+  const chosen = flags.seats == null ? null : [...new Set(text(flags, "seats").split(",").map((role) => role.trim()).filter(Boolean))];
+  if (chosen && !chosen.length) throw new Error(`Specify --seats <seat,...>; seats are ${SEAT_ROLES.join(", ")}`);
+  for (const role of chosen || []) {
+    if (!SEAT_ROLES.includes(role)) throw new Error(`Seats are ${SEAT_ROLES.join(", ")}`);
+    if (!config.seats[role]) throw new Error(`seats.${role} lists no models in ${configSource()}`);
+    assertSeatOpen(entries, role, target.head);
+  }
   const model = optional(flags, "model");
-  if (model && !seat) throw new Error("--model picks one seat's model; add --seat <seat>");
-  if (seat) assertSeatOpen(entries, seat, target.head);
+  if (model && chosen?.length !== 1) throw new Error("--model picks one seat's model; name only that seat with --seats <seat>");
   const done = (role) => entries.some((entry) => entry.type === "review" && entry.kind === "mrr" && entry.role === role && entry.head === target.head);
-  const roles = seat ? [seat] : REVIEW_ROLES.filter((role) => !done(role));
+  const roles = chosen || REVIEW_ROLES.filter((role) => !done(role));
   if (!roles.length) throw new Error(`Every seat already reviewed ${short(target.head)}; fr status shows the result`);
-  const ancestors = await ancestorHeads(target.repoRoot, target.head, target.baseHead);
-  const plan = flags.brr == null ? null : { path: text(flags, "brr"), text: await readFile(path.resolve(text(flags, "brr")), "utf8") };
-  const intent = { commits: await commitMessages(target), notes: optional(flags, "notes"), plan };
   const lines = [`MRR of ${target.branch} at ${short(target.head)} against origin/${project.baseBranch} (${short(target.baseHead)})`];
+  const spec = roles.some((role) => ["design", "intent"].includes(role)) ? await readSpec(project, target, lines) : null;
+  const captures = roles.includes("intent") ? recentCaptures(await store.captures(project.id)) : [];
+  const ancestors = await ancestorHeads(target.repoRoot, target.head, target.baseHead);
   for (const role of roles) {
-    const models = loadConfig().seats[role];
+    const models = config.seats[role];
     if (model && !models.includes(model)) throw new Error(`${model} is not a ${role} model (valid: ${models.join(", ")}); add it to seats.${role} in ${configSource()} to use it`);
     const seated = seatStatus(entries, role, { target, ancestors });
     const pick = ({ id, text: findingText }) => ({ id, text: findingText });
-    lines.push(...await brief(project, target, { role, model: model || models[0], prior: seated.open.map(pick), accepted: seated.accepted.map(pick), intent: role === "intent" ? intent : null }));
+    const fields = { ...(seated.open.length ? { prior: seated.open.map(pick) } : {}), ...(seated.accepted.length ? { accepted: seated.accepted.map(pick) } : {}) };
+    const prompt = role === "first-use" ? (value, { sandbox }) => firstUsePrompt(value, sandbox)
+      : reviewBrief(project, target, { spec: ["design", "intent"].includes(role) ? spec : null, captures: role === "intent" ? captures : [] });
+    lines.push(...await brief(project, target, { role, model: model || models[0], fields, prompt, sandboxed: role === "first-use" }));
     if (!model && models.length > 1) lines.push(`  other ${role} models, if this one cannot start: ${models.slice(1).join(", ")}`);
   }
-  lines.push("Run each launch command, or hand its prompt file to a fresh subagent with no MCP servers. Then record each result: fr mrr --record <output> [--brief <id>]");
+  lines.push(roles.includes("first-use")
+    ? "Run each launch command. A review seat's prompt file may instead go to a fresh subagent with no MCP servers, but run first-use only with its printed command: a subagent isn't contained. Then record each result: fr mrr --record <output> [--brief <id>]"
+    : "Run each launch command, or hand its prompt file to a fresh subagent with no MCP servers. Then record each result: fr mrr --record <output> [--brief <id>]");
   return lines;
 }
 
@@ -217,9 +304,8 @@ async function record(kind, flags) {
   } else {
     // Without an id, the brief is the one open for this branch and HEAD, and
     // for CRR the tree staged now.
-    const seat = optional(flags, "seat");
     const tree = kind === "crr" ? await stagedTree() : undefined;
-    const open = briefs.filter((entry) => !recorded.has(entry.id) && entry.head === state.head && entry.tree === tree && (!seat || entry.role === seat));
+    const open = briefs.filter((entry) => !recorded.has(entry.id) && entry.head === state.head && entry.tree === tree);
     const where = `${short(state.head)}${tree ? ` with staged tree ${short(tree)}` : ""}`;
     if (!open.length) throw new Error(`No unrecorded ${kind} brief for ${state.branch} at ${where}; pass --brief <id>`);
     if (open.length > 1) throw new Error(`Several ${kind.toUpperCase()} briefs are open at ${where} (${open.map((entry) => `${entry.role} ${entry.id}${entry.model ? ` ${entry.model}` : ""}`).join(", ")}); pass --brief <id>`);
@@ -228,7 +314,8 @@ async function record(kind, flags) {
   // The model that ran: --model when the brief went to another model (say a
   // host subagent), else the brief's. Only a model listed for the seat fills it.
   const ran = optional(flags, "model") || found.model || (kind === "crr" ? parsed.model : null);
-  if (kind === "mrr" && !loadConfig().seats[found.role].includes(ran)) throw new Error(`${ran} is not a ${found.role} model (valid: ${loadConfig().seats[found.role].join(", ")}); a seat takes only its listed models`);
+  const listed = loadConfig().seats[found.role] || [];
+  if (kind === "mrr" && !listed.includes(ran)) throw new Error(`${ran} is not a ${found.role} model (valid: ${listed.join(", ") || "none"}); a seat takes only its listed models`);
   const review = validateReview({ ...normalizeReview(parsed, found), model: ran }, found);
   const entry = await store.append(project.id, state.branch, review, (current) => {
     if (current.some((item) => item.type === "review" && item.briefId === found.id)) throw new Error(`Brief ${found.id} is already recorded`);
@@ -240,6 +327,7 @@ async function record(kind, flags) {
   // Keep the raw output beside the brief, so a reviewer's file in /tmp can go.
   const kept = found.prompt.replace(/\.md$/, ".out");
   if (await realpath(file) !== await realpath(kept).catch(() => null)) await copyFile(file, kept);
+  if (found.sandbox) await rm(found.sandbox, { recursive: true, force: true });
   return [`Recorded ${entry.role} ${entry.verdict} by ${entry.model || "unspecified"} for ${short(entry.tree || entry.head)}.${entry.findingIds.length ? ` Finding IDs: ${entry.findingIds.join(", ")}.` : ""}`];
 }
 
@@ -267,8 +355,6 @@ async function status() {
     const reasons = [...gate.reasons, ...openReasons({ checkout: state, target })];
     lines.push(`MRR: ${reasons.length ? "BLOCKED" : readyLabel(gate)}`, ...reasons.map((reason) => `- ${reason}`), ...gate.notes.map((note) => `- ${note}`), ...evidence(gate));
   } catch (error) { lines.push(`MRR: unavailable: ${error.message}`); }
-  const decisions = decisionsOf(entries);
-  if (decisions.length) lines.push("Decisions:", ...decisions.map((entry) => `- ${entry.text}`));
   return lines;
 }
 
@@ -405,13 +491,7 @@ async function main() {
   else if (command === "mrr") lines = flags.record != null ? await record("mrr", flags) : await mrr(flags);
   else if (command === "status") lines = await status();
   else if (command === "gate") lines = await gate(positional[0]);
-  else if (command === "decide") {
-    const decision = positional.join(" ").trim();
-    if (!decision) throw new Error("Specify the decision text");
-    const { project: current, state } = await context();
-    await store.append(current.id, state.branch, { type: "decision", text: decision, head: state.head });
-    lines = [`Recorded a decision on ${state.branch}. Later briefs on this branch include it.`];
-  } else if (command === "accept") {
+  else if (command === "accept") {
     const findingId = text(flags, "finding", "Specify --finding <F-id>");
     const reason = text(flags, "reason");
     // No default: the agent's own name would make every acceptance self-vouched.
@@ -425,8 +505,8 @@ async function main() {
   else if (command === "seats") {
     const config = loadConfig();
     lines = [`Config: ${configSource()}`];
-    for (const role of REVIEW_ROLES) lines.push(`${role}: ${config.seats[role].map((id, index) => `${id}${index === 0 ? " (default)" : ""}`).join(", ")}`);
-    const unseated = Object.keys(config.models).filter((id) => !REVIEW_ROLES.some((role) => config.seats[role].includes(id)));
+    for (const role of SEAT_ROLES.filter((item) => config.seats[item])) lines.push(`${role}${REVIEW_ROLES.includes(role) ? "" : " (when asked for)"}: ${config.seats[role].map((id, index) => `${id}${index === 0 ? " (default)" : ""}`).join(", ")}`);
+    const unseated = Object.keys(config.models).filter((id) => !Object.values(config.seats).some((ids) => ids.includes(id)));
     if (unseated.length) lines.push(`also configured (CRR, or add to a seat): ${unseated.join(", ")}`);
   } else if (command === "doctor") {
     const results = await doctor({ runtimeRoot, stateRoot: path.resolve(defaultStateRoot()), home: os.homedir(), loadConfig, configFileHint: configPath() });

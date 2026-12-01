@@ -3,7 +3,7 @@ import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createStore, PLAN_SERVICES, TODO_SERVICES } from "./store.mjs";
-import { PLACEHOLDERS, readRawConfig, REVIEW_ROLES, saveConfig, SEAT_PURPOSES } from "./seats.mjs";
+import { PLACEHOLDERS, readRawConfig, saveConfig, SEAT_PURPOSES, SEAT_ROLES } from "./seats.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PAGES = { "/settings": ["settings.html", "text/html"], "/settings.js": ["settings.js", "text/javascript"], "/styles.css": ["styles.css", "text/css"] };
@@ -67,7 +67,7 @@ export function createServer({ port, store = createStore() }) {
       catch (error) { return json(res, 500, { error: error.message }); }
     }
     if (pathname === "/api/config") {
-      try { return json(res, 200, { ...(await readRawConfig()), roles: REVIEW_ROLES, purposes: SEAT_PURPOSES, placeholders: PLACEHOLDERS }); }
+      try { return json(res, 200, { ...(await readRawConfig()), roles: SEAT_ROLES, purposes: SEAT_PURPOSES, placeholders: PLACEHOLDERS }); }
       catch (error) { return json(res, 500, { error: error.message }); }
     }
     // The settings page is the only page; a read-only view comes later.

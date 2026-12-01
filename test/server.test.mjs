@@ -34,10 +34,10 @@ test("settings page shows the shipped defaults until a config is saved, then sav
     const initial = await (await fetch(`${url}/api/config`)).json();
     assert.equal(initial.exists, false);
     assert.deepEqual(initial.raw, JSON.parse(await readFile(EXAMPLE_SEATS, "utf8")));
-    assert.deepEqual(initial.roles, ["correctness", "design", "intent"]);
+    assert.deepEqual(initial.roles, ["correctness", "design", "intent", "first-use"]);
     assert.deepEqual(Object.keys(initial.purposes), initial.roles, "every seat has a purpose to show");
 
-    assert.deepEqual(Object.keys(initial.placeholders), ["prompt", "output", "repo", "model", "diff"]);
+    assert.deepEqual(Object.keys(initial.placeholders), ["prompt", "output", "repo", "model", "diff", "sandbox"]);
     const config = { ...initial.raw, seats: { ...initial.raw.seats, design: ["gemini-4-neon"] } };
     const saved = await post(JSON.stringify(config));
     assert.equal(saved.status, 200);

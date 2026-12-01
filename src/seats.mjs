@@ -8,12 +8,17 @@ import { fileURLToPath } from "node:url";
 // the shell command that launches it, and which models may fill each MRR seat
 // (the first is the default). Adding a model or a CLI is a config edit.
 
+// The panel: every MRR runs these three seats.
 export const REVIEW_ROLES = ["correctness", "design", "intent"];
+// Seats that run only when asked for. Each may list no models.
+export const OPTIONAL_ROLES = ["first-use"];
+export const SEAT_ROLES = [...REVIEW_ROLES, ...OPTIONAL_ROLES];
 // What each seat checks; shown on the settings page.
 export const SEAT_PURPOSES = {
   correctness: "Bugs, security, data integrity, error paths, and whether the tests cover them.",
-  design: "How it is built: whether each piece is needed, whether it is the simplest mechanism, and whether it respects boundaries.",
-  intent: "What it does: whether it matches the commits, notes and your decisions, and nothing more."
+  design: "The tabula rasa questions, asked of the diff against the approved spec: is anything overbuilt or assumed, and is this the simplest shape?",
+  intent: "Whether the change does what the approved spec and the developer's own messages ask, and only that.",
+  "first-use": "Runs only when asked for. Uses the project at HEAD for its purpose in a sandbox, and reports where a new user would get stuck."
 };
 // Launch templates may use these. Paths arrive shell-quoted; {diff} is the
 // exact read-only inspection command for the brief's target.
@@ -22,7 +27,8 @@ export const PLACEHOLDERS = {
   output: "where the reviewer's output should go (fr ... --record reads it)",
   repo: "the checkout under review",
   model: "the model id",
-  diff: "the exact git diff command for the target (base..head, or HEAD..staged tree for CRR)"
+  diff: "the exact git diff command for the target (base..head, or HEAD..staged tree for CRR)",
+  sandbox: "first-use only: a temporary folder holding a fresh clone of HEAD in its repo folder; the reviewer may write anywhere inside it"
 };
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 
@@ -60,19 +66,25 @@ export function parseConfig(raw) {
     if (typeof entry.launch !== "string" || !entry.launch.trim()) fail(`models.${id}.launch must be the command that launches this reviewer`);
     const unknown = [...entry.launch.matchAll(/\{([a-z]+)\}/g)].map((match) => match[1]).find((name) => !PLACEHOLDERS[name]);
     if (unknown) fail(`models.${id}.launch uses {${unknown}}; placeholders are ${Object.keys(PLACEHOLDERS).map((name) => `{${name}}`).join(" ")}`);
+    if (entry.launch.includes("{sandbox}") && /\{(repo|diff)\}/.test(entry.launch)) fail(`models.${id}.launch uses {sandbox} with {repo} or {diff}; a sandboxed command works only in its sandbox`);
     models[id] = { id, launch: entry.launch.trim() };
   }
   if (!Object.keys(models).length) fail("models is empty; list at least one model and its launch command");
   const rawSeats = object(raw.seats, "seats");
-  const unknownSeat = Object.keys(rawSeats).find((role) => !REVIEW_ROLES.includes(role));
-  if (unknownSeat) fail(`seats has unknown seat ${unknownSeat}; seats are ${REVIEW_ROLES.join(", ")}`);
+  const unknownSeat = Object.keys(rawSeats).find((role) => !SEAT_ROLES.includes(role));
+  if (unknownSeat) fail(`seats has unknown seat ${unknownSeat}; seats are ${SEAT_ROLES.join(", ")}`);
   const seats = {};
-  for (const role of REVIEW_ROLES) {
+  for (const role of SEAT_ROLES) {
     const list = rawSeats[role];
+    if (list == null && OPTIONAL_ROLES.includes(role)) continue;
     if (!Array.isArray(list) || !list.length) fail(`seats.${role} must list at least one model id`);
     const missing = list.find((id) => !models[id]);
     if (missing != null) fail(`seats.${role} lists ${JSON.stringify(missing)}, which is not in models`);
     if (new Set(list).size !== list.length) fail(`seats.${role} lists a model twice`);
+    // First-use writes, so it runs only where its command confines it; review seats stay read-only.
+    const sandboxed = (id) => models[id].launch.includes("{sandbox}");
+    const wrong = role === "first-use" ? list.find((id) => !sandboxed(id)) : list.find(sandboxed);
+    if (wrong) fail(role === "first-use" ? `seats.first-use lists ${wrong}, whose launch command has no {sandbox}; first-use runs only in a sandbox` : `seats.${role} lists ${wrong}, whose launch command runs in a {sandbox}; only first-use does`);
     seats[role] = [...list];
   }
   return { models, seats };
@@ -106,7 +118,8 @@ const shellQuote = (value) => `'${String(value).replaceAll("'", "'\"'\"'")}'`;
 export function launchCommand(modelId, values) {
   const entry = loadConfig().models[modelId];
   if (!entry) return null;
-  return "export FIELD_REPORT_REVIEW=1 && " + entry.launch.replace(/\{([a-z]+)\}/g, (_, name) => (["prompt", "output", "repo"].includes(name) ? shellQuote(values[name]) : name === "model" ? modelId : values[name]));
+  if (entry.launch.includes("{sandbox}") && !values.sandbox) throw new Error(`${modelId} launches in a {sandbox}, which only a first-use brief has; pick another model`);
+  return "export FIELD_REPORT_REVIEW=1 && " + entry.launch.replace(/\{([a-z]+)\}/g, (_, name) => (["prompt", "output", "repo", "sandbox"].includes(name) ? shellQuote(values[name]) : name === "model" ? modelId : values[name]));
 }
 
 // For the settings page: the file as written (or the shipped example when
