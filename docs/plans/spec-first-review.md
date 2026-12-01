@@ -25,7 +25,7 @@
 
   First-use runs only when asked for. When it runs, its NO_GO blocks until it's fixed or accepted.
 * **No agent-written inputs in briefs.** `fr decide`, `--notes`, commit messages and `--brr` all go. A brief contains only the fixed rubric, the diff, the spec and the developer's messages.
-* **`fr trr`** writes a fully cold TRR brief (the rubric and the diff only) and prints a launch command for each configured model. It's a multi-model panel, not recorded, run when the developer asks.
+* **`fr trr`** writes a fully cold TRR brief (the rubric and the diff only) and prints a launch command for each seat's default model in the MRR config. It's a multi-model panel, not recorded, run when the developer asks.
 * **Gate.**
   * READY: every seat has reviewed HEAD.
   * CARRIED: a seat is relying on an earlier commit's review. The gate names the seat and how many lines changed since.
