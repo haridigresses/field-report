@@ -81,6 +81,12 @@ export async function diffText(target) {
   catch (error) { throw new Error(error.stderr?.trim() || error.message); }
 }
 
+// Lines added plus removed between two commits.
+export async function linesChanged(repoRoot, from, to) {
+  const output = await run("git", ["diff", "--numstat", "--no-ext-diff", "--no-textconv", "--find-renames", from, to, "--"], repoRoot);
+  return output.split("\n").filter(Boolean).reduce((sum, line) => sum + (Number(line.split("\t")[0]) || 0) + (Number(line.split("\t")[1]) || 0), 0);
+}
+
 export async function diffInventory(target) {
   const output = await run("git", ["diff", "--numstat", "--no-ext-diff", "--no-textconv", "--find-renames", target.baseHead, target.tree || target.head, "--"], target.repoRoot);
   let additions = 0;

@@ -114,7 +114,6 @@ export function evaluateMrr({ target, entries, ancestors }) {
     else if (seat.state === "blocked" && seat.carried) reasons.push(`${seat.role} NO_GO at ${short(seat.head)}; rerun this seat after the fix: ${open}`);
     else if (seat.state === "blocked") reasons.push(`${seat.role} NO_GO on this head; fix on a new head and rerun this seat, or record the user's acceptance (fr accept): ${open}`);
     else {
-      if (seat.carried) notes.push(`${seat.role}: ${seat.review.verdict} at ${short(seat.head)} carried; ${short(seat.head)}..${short(target.head)} not reviewed by this seat`);
       for (const finding of seat.accepted) notes.push(`${seat.role} ${finding.id} accepted by ${finding.acceptance.actor}: ${finding.acceptance.reason}`);
     }
     // Unsettled product questions never block, but READY must not hide them.
@@ -123,11 +122,14 @@ export function evaluateMrr({ target, entries, ancestors }) {
   return { ready: reasons.length === 0, reasons, notes, seats };
 }
 
-// Agents act on the first word, so a READY that rests on carried reviews says so there.
-export function readyLabel(gate) {
-  if (!gate.ready) return "BLOCKED";
-  const carried = Object.values(gate.seats).filter((seat) => seat.carried && !seat.optional).map((seat) => seat.role);
-  return carried.length ? `READY (carried; not reviewed on this HEAD by: ${carried.join(", ")}; rerun them before opening a pull request)` : "READY on this HEAD";
+// READY when every panel seat has reviewed HEAD, CARRIED when one relies on
+// an earlier commit's review, BLOCKED otherwise. The developer's skip of the
+// rerun, recorded for this HEAD, turns CARRIED into READY.
+export function gateVerdict(gate, reasons, skip = null) {
+  if (reasons.length) return { word: "BLOCKED", carried: [] };
+  const carried = Object.values(gate.seats).filter((seat) => seat.carried && !seat.optional);
+  if (!carried.length) return { word: "READY", carried };
+  return { word: skip ? "READY" : "CARRIED", carried, skip };
 }
 
 export function openReasons({ checkout, target }) {

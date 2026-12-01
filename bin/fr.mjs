@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeReview, parseEnvelope } from "../src/envelope.mjs";
-import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, openReasons, readyLabel, REVIEW_ROLES, seatStatus, validateReview } from "../src/policy.mjs";
-import { ancestorHeads, branchAt, checkout, cloneHead, crrTarget, diffInventory, diffText, gitCommonDir, inspectCommand, mrrTarget, openPullRequest, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
+import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, openReasons, gateVerdict, REVIEW_ROLES, seatStatus, validateReview } from "../src/policy.mjs";
+import { ancestorHeads, branchAt, checkout, cloneHead, crrTarget, diffInventory, diffText, gitCommonDir, inspectCommand, linesChanged, mrrTarget, openPullRequest, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
 import { configPath, configSource, launchCommand, loadConfig, SEAT_ROLES } from "../src/seats.mjs";
 import { createStore, defaultStateRoot, destinationTarget } from "../src/store.mjs";
 import { doctor, formatDoctor } from "../src/doctor.mjs";
@@ -25,9 +25,10 @@ fr crr --record <file> [--brief <id>] [--model <id>]
 fr mrr [--seats <seat,...>] [--model <id>]
 fr mrr --record <file> [--brief <id>] [--model <id>]
 fr status                                     CRR and MRR for this branch
-fr gate open                                  READY or BLOCKED for MRR
+fr gate open                                  READY, CARRIED or BLOCKED for MRR
 fr gate bots                                  MRR plus the PR's checks and review threads
 fr accept --finding <F-id> --reason <text> --actor <who>
+fr skip --actor <who>                         record the developer's skip of a CARRIED rerun, for this HEAD only
 fr project add <id> --repo <path> [--label <label>] [--github owner/repo] [--base main] [--todos github|linear|notion|ref] [--todos-reference <text>] [--plans repo|linear|notion|ref] [--plans-reference <text>]
 fr project update <id> [same flags] [--clear-todos-reference] [--clear-plans-reference]
 fr project list
@@ -47,6 +48,7 @@ const FLAGS = {
   crr: { valued: ["model", "record", "brief"] },
   mrr: { valued: ["seats", "model", "record", "brief"] },
   accept: { valued: ["finding", "reason", "actor"] },
+  skip: { valued: ["actor"] },
   "project add": PROJECT_FLAGS,
   "project update": PROJECT_FLAGS,
   ui: { valued: ["port"] }
@@ -195,12 +197,12 @@ function firstUsePrompt(brief, sandbox) {
   ].join("\n\n")}\n`;
 }
 
-// Records a brief and writes its prompt. An unrecorded brief for the same
-// seat, target, model and earlier findings is reused with its prompt rewritten, so briefing
-// twice never leaves two open briefs to choose between.
 // Findings lists a brief carries; one that differs makes a new brief.
 const same = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
 
+// Records a brief and writes its prompt. An unrecorded brief for the same
+// seat, target, model and earlier findings is reused with its prompt
+// rewritten, so briefing twice never leaves two open briefs to choose between.
 async function brief(project, target, { role, model, fields = {}, prompt, sandboxed = false }) {
   const entries = await store.log(project.id, target.branch);
   const recorded = new Set(entries.filter((entry) => entry.type === "review").map((entry) => entry.briefId));
@@ -353,6 +355,17 @@ function evidence(gate) {
   return Object.values(gate.seats).filter((seat) => seat.review).map(({ review }) => `  ${review.role}: ${review.verdict} by ${review.model} at ${short(review.head)} — readiness ${review.scores.mergeReadiness}, structural risk ${review.scores.structuralRisk}, quality ${review.scores.implementationQuality}, evidence ${review.scores.evidenceConfidence}, outcome ${review.scores.outcomeConfidence}. ${review.summary}`);
 }
 
+// The gate's first line: READY, BLOCKED, or CARRIED naming each seat that
+// relies on an earlier commit and how many lines changed since.
+async function gateLine(result, reasons, target, entries) {
+  const skip = entries.filter((entry) => entry.type === "skip" && entry.head === target.head).at(-1) || null;
+  const verdict = gateVerdict(result, reasons, skip);
+  const lines = (count) => `${count} line${count === 1 ? "" : "s"}`;
+  if (!verdict.carried.length) return { word: verdict.word, line: verdict.word === "READY" ? "READY on this HEAD" : verdict.word };
+  const seats = (await Promise.all(verdict.carried.map(async (seat) => `${seat.role} reviewed ${short(seat.head)}, ${lines(await linesChanged(target.repoRoot, seat.head, target.head))} changed since`))).join("; ");
+  return { word: verdict.word, line: verdict.word === "READY" ? `READY (rerun skipped by ${skip.actor} for this HEAD; ${seats})` : `CARRIED: ${seats}. Rerun those seats, or record the developer's decision to skip with fr skip --actor <name>` };
+}
+
 async function status() {
   const { project, state } = await context();
   const entries = await store.log(project.id, state.branch);
@@ -364,14 +377,14 @@ async function status() {
   try {
     const { target, gate } = await mrrGate(project, state);
     const reasons = [...gate.reasons, ...openReasons({ checkout: state, target })];
-    lines.push(`MRR: ${reasons.length ? "BLOCKED" : readyLabel(gate)}`, ...reasons.map((reason) => `- ${reason}`), ...gate.notes.map((note) => `- ${note}`), ...evidence(gate));
+    lines.push(`MRR: ${(await gateLine(gate, reasons, target, entries)).line}`, ...reasons.map((reason) => `- ${reason}`), ...gate.notes.map((note) => `- ${note}`), ...evidence(gate));
   } catch (error) { lines.push(`MRR: unavailable: ${error.message}`); }
   return lines;
 }
 
 async function gate(action) {
   const { project, state } = await context();
-  const { target, gate: result } = await mrrGate(project, state);
+  const { target, entries, gate: result } = await mrrGate(project, state);
   const reasons = [...result.reasons, ...openReasons({ checkout: state, target })];
   const lines = [];
   if (action === "bots") {
@@ -383,12 +396,12 @@ async function gate(action) {
     if (pr) lines.push(`PR #${pr.number}: ${pr.isDraft ? "draft" : "ready for review"}`);
   } else if (action !== "open") throw new Error("Use fr gate open or fr gate bots");
   else {
-    const entries = await store.log(project.id, state.branch);
     if (!entries.some((entry) => entry.type === "review" && entry.kind === "crr")) result.notes.push("no CRR recorded on this branch (this does not block)");
   }
-  lines.unshift(`${state.branch} ${action} gate at ${short(target.head)}: ${reasons.length ? "BLOCKED" : readyLabel(result)}`);
+  const { word, line } = await gateLine(result, reasons, target, entries);
+  lines.unshift(`${state.branch} ${action} gate at ${short(target.head)}: ${line}`);
   lines.push(...reasons.map((reason) => `- ${reason}`), ...result.notes.map((note) => `- ${note}`), ...evidence(result));
-  if (reasons.length) process.exitCode = 1;
+  if (word !== "READY") process.exitCode = 1;
   return lines;
 }
 
@@ -502,7 +515,17 @@ async function main() {
   else if (command === "mrr") lines = flags.record != null ? await record("mrr", flags) : await mrr(flags);
   else if (command === "status") lines = await status();
   else if (command === "gate") lines = await gate(positional[0]);
-  else if (command === "accept") {
+  else if (command === "skip") {
+    // No default: the developer decides to skip a rerun, not the agent.
+    const actor = text(flags, "actor", "Specify --actor: the developer who decided to skip the rerun");
+    const { project: current, state } = await context();
+    const { target, entries, gate: result } = await mrrGate(current, state);
+    const skipped = entries.some((entry) => entry.type === "skip" && entry.head === target.head);
+    const verdict = gateVerdict(result, [...result.reasons, ...openReasons({ checkout: state, target })], skipped);
+    if (verdict.word !== "CARRIED") throw new Error(`The gate is ${verdict.word} at ${short(target.head)}; a skip applies only when it is CARRIED`);
+    await store.append(current.id, state.branch, { type: "skip", head: target.head, actor });
+    lines = [`Recorded ${actor}'s skip of the rerun for ${short(target.head)} (${verdict.carried.map((seat) => seat.role).join(", ")}). A new commit needs the seats again. Record it only when the developer decided to skip.`];
+  } else if (command === "accept") {
     const findingId = text(flags, "finding", "Specify --finding <F-id>");
     const reason = text(flags, "reason");
     // No default: the agent's own name would make every acceptance self-vouched.

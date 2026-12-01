@@ -201,9 +201,9 @@ test("first-use runs only when asked for, in a sandbox clone, and its NO_GO bloc
   await commit(ctx.repo, "fix.txt", "fix\n", "Fix install");
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /first-use NO_GO at \w+; rerun this seat after the fix: F1: Install step fails/);
   await fr(["accept", "--finding", "F1", "--reason", "Docs only", "--actor", "dev"], ctx.repo, ctx.state);
-  const ready = await fr(["gate", "open"], ctx.repo, ctx.state);
-  assert.match(ready, /READY \(carried; not reviewed on this HEAD by: correctness, design, intent;/, "an accepted first-use finding never asks for a first-use rerun");
-  assert.match(ready, /first-use F1 accepted by dev: Docs only/);
+  const carried = await frFails(["gate", "open"], ctx.repo, ctx.state);
+  assert.match(carried, /CARRIED: correctness reviewed \w+, 1 line changed since; design reviewed \w+, 1 line changed since; intent reviewed \w+, 1 line changed since\./, "first-use never needs a rerun");
+  assert.match(carried, /first-use F1 accepted by dev: Docs only/);
 });
 
 test("recording settles a seat once per head; a user's acceptance or a newer head clears a NO_GO", async () => {
@@ -234,7 +234,15 @@ test("recording settles a seat once per head; a user's acceptance or a newer hea
   await commit(ctx.repo, "next.txt", "next\n", "Follow-up");
   const rerun = briefIds(await fr(["mrr", "--seats", "intent"], ctx.repo, ctx.state)).intent;
   assert.match(await readFile(path.join(ctx.state, "briefs", `${rerun}.md`), "utf8"), /that the developer accepted\. They are accepted; don't re-raise them:\n- F1: Unlikely edge/);
-  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY \(carried; not reviewed on this HEAD by: correctness, design, intent; rerun them before opening a pull request\)/);
+  const carried = await frFails(["gate", "open"], ctx.repo, ctx.state);
+  assert.match(carried, /open gate at \w+: CARRIED: correctness reviewed \w+, 1 line changed since;.*Rerun those seats, or record the developer's decision to skip with fr skip --actor <name>/);
+  assert.match(await fr(["status"], ctx.repo, ctx.state), /^MRR: CARRIED: correctness/m);
+  assert.match(await frFails(["skip"], ctx.repo, ctx.state), /Specify --actor/);
+  assert.match(await fr(["skip", "--actor", "dev"], ctx.repo, ctx.state), /Recorded dev's skip of the rerun for \w+ \(correctness, design, intent\)/);
+  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY \(rerun skipped by dev for this HEAD; correctness reviewed \w+, 1 line changed since/);
+  assert.match(await frFails(["skip", "--actor", "dev"], ctx.repo, ctx.state), /The gate is READY at \w+; a skip applies only when it is CARRIED/);
+  await commit(ctx.repo, "later.txt", "a\nb\n", "Later");
+  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /CARRIED: correctness reviewed \w+, 3 lines changed since/, "the skip was for that HEAD only");
   await writeFile(path.join(ctx.repo, "dirty.txt"), "x\n");
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /BLOCKED\n- checkout has uncommitted changes/);
 });

@@ -1,7 +1,7 @@
 import "./seats-config.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, NO_GITHUB_CHECKS_REASON, openReasons, readyLabel, REVIEW_ROLES, validateReview } from "../src/policy.mjs";
+import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, NO_GITHUB_CHECKS_REASON, openReasons, gateVerdict, REVIEW_ROLES, validateReview } from "../src/policy.mjs";
 
 const head = "a".repeat(40), baseHead = "b".repeat(40), tree = "c".repeat(40), older = "d".repeat(40);
 const target = { head, baseHead };
@@ -51,7 +51,8 @@ test("MRR is READY only with a deciding review from every seat; CRR findings nev
   assert.deepEqual(findingLedger([crr]), []);
   const ready = evaluateMrr({ target, entries: [crr, ...panel()] });
   assert.equal(ready.ready, true);
-  assert.equal(readyLabel(ready), "READY on this HEAD");
+  assert.deepEqual(gateVerdict(ready, []), { word: "READY", carried: [] });
+  assert.equal(gateVerdict(ready, ["checkout has uncommitted changes"]).word, "BLOCKED");
 });
 
 test("a seat's review of an earlier head carries forward, bounded by the ancestors map", () => {
@@ -59,8 +60,9 @@ test("a seat's review of an earlier head carries forward, bounded by the ancesto
   const ancestors = new Map([[head, 0], [older, 2]]);
   const carried = evaluateMrr({ target, entries, ancestors });
   assert.equal(carried.ready, true);
-  assert.match(readyLabel(carried), /READY \(carried; not reviewed on this HEAD by: design; rerun them before opening a pull request\)/);
-  assert.match(carried.notes.join(" "), /dddddddddddd\.\.aaaaaaaaaaaa not reviewed by this seat/);
+  assert.equal(gateVerdict(carried, []).word, "CARRIED");
+  assert.deepEqual(gateVerdict(carried, []).carried.map((seat) => seat.role), ["design"]);
+  assert.equal(gateVerdict(carried, [], { actor: "dev" }).word, "READY", "a recorded skip turns CARRIED into READY");
   // A head outside base..HEAD (a reused branch name) does not count.
   assert.match(evaluateMrr({ target, entries, ancestors: new Map([[head, 0]]) }).reasons.join(" "), /missing design review/);
 });

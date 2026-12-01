@@ -71,7 +71,7 @@ export const destinationTarget = (value) => `${value.service}${value.reference ?
 export function defaultStateRoot() { return process.env.FIELD_REPORT_STATE_ROOT || DEFAULT_ROOT; }
 
 // State is keyed by (project, branch): one append-only log per branch holds
-// its briefs, reviews, decisions and acceptances. Each project also has
+// its briefs, reviews, acceptances and skipped reruns. Each project also has
 // one log of the developer's captured messages.
 export function createStore(root = defaultStateRoot()) {
   root = path.resolve(root);
