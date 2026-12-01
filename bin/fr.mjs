@@ -104,7 +104,7 @@ const RUBRIC = {
 // Briefs carry the diff itself, so reviewers never need git. Past this size
 // the brief gives the git command instead.
 const MAX_EMBEDDED_DIFF = 300 * 1024;
-// Intent and purpose briefs carry the most recent captured messages, up to this size.
+// Intent briefs, and the first purpose brief on a branch, carry the most recent captured messages up to this size.
 const CAPTURE_WINDOW = 200 * 1024;
 
 function fenced(text, language) {
@@ -276,7 +276,9 @@ async function mrr(flags) {
       const fresh = purpose ? captures.filter((entry) => entry.at > purpose.through) : captures;
       if (fresh.length && (!purpose || purpose.changed || purpose.head !== target.head)) {
         const plan = flags.brr == null ? null : { path: text(flags, "brr"), text: await readFile(path.resolve(text(flags, "brr")), "utf8") };
-        const shown = recentCaptures(fresh);
+        // An update carries every message since the statement, because the
+        // statement records them all as read; only the first run is windowed.
+        const shown = purpose ? fresh : recentCaptures(fresh);
         if (model && !config.purpose.includes(model)) throw new Error(`${model} is not a purpose model (valid: ${config.purpose.join(", ")}); add it to purpose in ${configSource()} to use it`);
         lines.push(...await brief(project, target, { kind: "purpose", role: "purpose", model: model || config.purpose[0], fields: { through: fresh.at(-1).at }, prompt: (value) => purposePrompt(project, value, { previous: purpose?.statement, captures: shown, plan }) }));
         if (!model && config.purpose.length > 1) lines.push(`  other purpose models, if this one cannot start (fr mrr --model <id>): ${config.purpose.slice(1).join(", ")}`);

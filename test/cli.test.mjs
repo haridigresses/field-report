@@ -185,12 +185,15 @@ test("the purpose statement comes first, from the developer's words; design read
   assert.match(shown, /^The developer wants the README to say feature\.$/m);
   assert.match(shown, /Show this to the developer exactly as written/);
 
-  // The developer's reply is captured; the next run reads only that.
+  // The developer's reply is captured; the next run reads every message since,
+  // however large, and nothing from before.
+  say(ctx, `Long paste: ${"p".repeat(250 * 1024)}`);
   say(ctx, "Yes, that's it.");
   const again = briefIds(await fr(["mrr"], ctx.repo, ctx.state)).purpose;
   const update = await readFile(path.join(ctx.state, "briefs", `${again}.md`), "utf8");
   assert.match(update, /The current statement, which the developer has seen:\n```text\nThe developer wants the README to say feature\.\n```/);
   assert.match(update, /Yes, that's it\./);
+  assert.match(update, /Long paste: p{1000}/, "an update isn't cut to the most recent 200 KB");
   assert.doesNotMatch(update, /Make the README say feature/, "only messages since the statement");
   await writeFile(out, JSON.stringify({ briefId: again, statement: null }));
   assert.match(await fr(["mrr", "--record", out], ctx.repo, ctx.state), /The purpose statement is unchanged\. Run fr mrr to brief the seats\./);
@@ -207,7 +210,9 @@ test("the purpose statement comes first, from the developer's words; design read
   assert.doesNotMatch(await readFile(path.join(ctx.state, "briefs", `${ids.correctness}.md`), "utf8"), /purpose for this branch|The developer wrote/);
   const intent = briefIds(await fr(["mrr", "--seats", "intent"], ctx.repo, ctx.state)).intent;
   assert.match(await frFails(["gate", "bots"], ctx.repo, ctx.state), /GitHub lookup failed \(project sample has no GitHub repository set; fr project update sample --github <owner\/repo> sets it\)/);
-  assert.match(await readFile(path.join(ctx.state, "briefs", `${intent}.md`), "utf8"), /The developer wrote:\n```text\nMake the README say feature\.\n```[\s\S]*Yes, that's it\./);
+  const intentPrompt = await readFile(path.join(ctx.state, "briefs", `${intent}.md`), "utf8");
+  assert.match(intentPrompt, /The developer wrote:\n```text\nYes, that's it\.\n```/);
+  assert.doesNotMatch(intentPrompt, /Long paste/, "intent keeps its 200 KB window of the most recent messages");
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /^feature open gate at \w+: BLOCKED\nPurpose \(from the developer's messages, by gpt-5\.6-sol\):\nThe developer wants the README to say feature\./);
   // On a new head, new messages bring the purpose step back once.
   await commit(ctx.repo, "more.txt", "more\n", "More work");
