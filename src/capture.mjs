@@ -1,8 +1,10 @@
 import { open } from "node:fs/promises";
 
-// Hosts also submit their own notices as prompts (task notifications, CI
-// events, linked-session reminders); they start with a tag, the developer's words don't.
-export const isHostNotice = (prompt) => /^<[A-Za-z]/.test(prompt) && !prompt.startsWith("<pasted_content");
+// Hosts also submit their own notices as prompts. These are the tags seen
+// opening them in real transcripts; anything else is kept, since dropping the
+// developer's words costs more than keeping an unknown notice.
+const HOST_NOTICE = /^<(?:task-notification|ci-monitor-event|system-reminder|local-command-stdout|command-name|bash-input)[\s>]/;
+export const isHostNotice = (prompt) => HOST_NOTICE.test(prompt);
 
 const TAIL_BYTES = 1024;
 const WINDOW = 2 * 1024 * 1024;

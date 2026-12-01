@@ -15,7 +15,7 @@ Run `fr-ask-questions` on the request: the outcome, what done looks like for the
 
 ## 2. Look before proposing
 
-Read-only, as in plan mode: read the relevant code and docs, decisions the user already made (the `Decisions:` list of `fr status` on any related branch), and this repository's architecture and footgun docs. Cite files. Change nothing, and write no code.
+Read-only, as in plan mode: read the relevant code and docs, decisions the user already made (in their own messages, and in the purpose statement `fr status` shows on any related branch), and this repository's architecture and footgun docs. Cite files. Change nothing, and write no code.
 
 ## 3. Sketch the arcs
 

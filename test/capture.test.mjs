@@ -5,9 +5,9 @@ import path from "node:path";
 import test from "node:test";
 import { isHostNotice, replyTail } from "../src/capture.mjs";
 
-test("host notices start with a tag; the developer's pastes and reply comments don't count as notices", () => {
-  for (const text of ["<task-notification>\n<task-id>x", "<ci-monitor-event>", "<system-reminder>\nlinked", "<local-command-stdout>"]) assert.ok(isHostNotice(text), text);
-  for (const text of ["<pasted_content id=\"a\">", "<!-- reply 3 --> yes", "< not a tag", "yes, go"]) assert.ok(!isHostNotice(text), text);
+test("only the known host-notice tags are skipped; the developer's own markup is kept", () => {
+  for (const text of ["<task-notification>\n<task-id>x", "<ci-monitor-event>", "<system-reminder>\nlinked", "<local-command-stdout>", "<command-name>/x</command-name>", "<bash-input>ls</bash-input>"]) assert.ok(isHostNotice(text), text);
+  for (const text of ["<requirements>keep it small</requirements>", "<task-notifications are noisy", "<pasted_content id=\"a\">", "<!-- reply 3 --> yes", "yes, go"]) assert.ok(!isHostNotice(text), text);
 });
 
 test("the reply tail stops at the previous prompt or a compaction", async () => {

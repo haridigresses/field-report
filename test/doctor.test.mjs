@@ -17,7 +17,7 @@ const config = parseConfig({
   schemaVersion: 2,
   models: { "cursor-x": { launch: "cd {repo} && fr-cursor-review --model x < {prompt}" }, "gpt-x": { launch: "cd {repo} && codex exec -m {model} < {prompt}" }, "claude-x": { launch: "cd {repo} && command claude --print < {prompt}" }, "spare-x": { launch: "devin -p" } },
   seats: { correctness: ["gpt-x"], design: ["gpt-x"], intent: ["claude-x"] },
-  panel: ["correctness", "design", "intent"],
+  panel: ["correctness", "design"],
   purpose: ["gpt-x"]
 });
 
@@ -70,7 +70,8 @@ test("doctor fails a missing hook or skill link and a seat with no runnable mode
   const later = await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, probe });
   assert.equal(byLabel(later, "launch claude-x").level, "warn");
   assert.match(byLabel(later, "launch claude-x").detail, /trim the config to the CLIs you have \(fr ui, or the config file\)/);
-  assert.equal(byLabel(later, "seat intent").level, "fail", "intent lists only claude-x");
+  assert.equal(byLabel(later, "seat intent").level, "warn", "intent lists only claude-x, but it isn't in the panel");
+  assert.match(byLabel(later, "seat intent").detail, /isn't in the panel/);
   assert.equal(byLabel(later, "seat correctness"), undefined);
 });
 

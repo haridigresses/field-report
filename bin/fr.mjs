@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { copyFile, readFile, realpath, rm } from "node:fs/promises";
+import { access, copyFile, readFile, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -162,7 +162,7 @@ function reviewPrompt(project, brief, { inventory, diff, captures, purpose }) {
   sections.push("Put deferred scope, optional improvements, and other nonblocking observations in the summary, not findings. A GO with observations is valid. Do not modify the candidate.");
   if (brief.role === "design") sections.push(purpose
     ? `The developer's purpose for this branch, written by a separate model from the developer's own captured messages and shown to the developer:\n${fenced(purpose, "text")}`
-    : "There is no purpose statement for this branch, because no messages from the developer were captured. Judge the design without one, and say so in the summary.");
+    : "There is no purpose statement on this branch yet. Judge the design without one, and say so in the summary.");
   if (brief.role === "intent") sections.push(captures.length
     ? `The developer's own messages, captured as they were sent from sessions in this repository, oldest first. Each is labelled with the branch it was sent from; use the ones that bear on this branch.\n\n${renderCaptures(captures)}`
     : "No messages from the developer were captured for this repository. Judge what the change appears to be for, and say in the summary that you had none.");
@@ -208,8 +208,11 @@ async function brief(project, target, { kind = target.kind, role, model, fields 
   const recorded = new Set(entries.filter((entry) => entry.type === "review" || entry.type === "purpose").map((entry) => entry.briefId));
   const open = entries.find((entry) => entry.type === "brief" && !recorded.has(entry.id) && entry.kind === kind && entry.role === role && entry.head === target.head && entry.baseHead === target.baseHead && entry.tree === target.tree && (entry.model ?? null) === (model ?? null) && (entry.through ?? null) === (fields.through ?? null));
   const value = { type: "brief", id: open?.id || randomUUID().slice(0, 8), kind, role, model, branch: target.branch, head: target.head, baseHead: target.baseHead, ...(target.tree ? { tree: target.tree } : {}), ...fields };
-  // First-use works in a fresh clone, removed when its review is recorded.
-  const sandbox = sandboxed ? await cloneHead(target, path.join(store.root, "sandboxes", value.id)) : null;
+  // First-use works in a fresh clone, removed when its review is recorded. A
+  // reused brief keeps its clone: a reviewer may be working in it.
+  const sandbox = !sandboxed ? null
+    : open?.sandbox && await access(open.sandbox).then(() => true, () => false) ? open.sandbox
+    : await cloneHead(target, path.join(store.root, "sandboxes", value.id));
   const notes = [];
   const files = await store.writePrompt(value.id, await prompt(value, { sandbox, notes }));
   const launch = model ? launchCommand(model, { ...files, repo: target.repoRoot, diff: inspectCommand(value), sandbox }) : null;
@@ -416,7 +419,10 @@ async function gate(action) {
     try {
       pr = await pullRequest(project, state.branch);
       reasons.push(...botsReasons({ project, target, checkout: state, pr }).filter((reason) => !reasons.includes(reason)));
-    } catch (error) { reasons.push(`GitHub lookup failed: ${error.message}`); }
+    } catch (error) {
+      const hint = project.githubRepo ? "" : ` (project ${project.id} has no GitHub repository set; fr project update ${project.id} --github <owner/repo> sets it)`;
+      reasons.push(`GitHub lookup failed${hint}: ${error.message.split("\n")[0]}`);
+    }
   } else if (action !== "open") throw new Error("Use fr gate open or fr gate bots");
   else if (!entries.some((entry) => entry.type === "review" && entry.kind === "crr")) result.notes.push("no CRR recorded on this branch (this does not block)");
   const lines = [`${state.branch} ${action} gate at ${short(target.head)}: ${reasons.length ? "BLOCKED" : readyLabel(result)}`,

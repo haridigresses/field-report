@@ -124,11 +124,17 @@ test("MRR briefs the panel: design without a purpose when nothing is captured, a
   assert.deepEqual(Object.keys(ids), ["correctness", "design", "first-use"]);
   const design = await readFile(path.join(ctx.state, "briefs", `${ids.design}.md`), "utf8");
   assert.match(design, /```diff\ndiff --git a\/README\.md b\/README\.md\n[\s\S]*-test\n\+feature\n```/, "MRR carries base..head");
-  assert.match(design, /There is no purpose statement for this branch/);
+  assert.match(design, /There is no purpose statement on this branch yet/);
   assert.doesNotMatch(design, /Commit messages|Body explains why/, "commit messages are the builder's words, not the developer's");
   const sandbox = output.match(/^  sandbox: (.+)$/m)[1];
   assert.equal((await git(["rev-parse", "HEAD"], path.join(sandbox, "repo"))).stdout.trim(), head, "a fresh clone of HEAD");
   assert.match(output, new RegExp(`launch: cd '${sandbox}' && FIELD_REPORT_REVIEW=1 claude --print --permission-mode acceptEdits`));
+  // Briefing again reuses the open first-use brief and leaves its sandbox alone.
+  await writeFile(path.join(sandbox, "work-in-progress.txt"), "reviewer was here\n");
+  const again = await fr(["mrr"], ctx.repo, ctx.state);
+  assert.match(again, new RegExp(`^first-use: brief ${ids["first-use"]} \\(already open; prompt refreshed\\)`, "m"));
+  assert.equal(again.match(/^  sandbox: (.+)$/m)[1], sandbox);
+  assert.equal(await readFile(path.join(sandbox, "work-in-progress.txt"), "utf8"), "reviewer was here\n");
   const firstUse = await readFile(path.join(ctx.state, "briefs", `${ids["first-use"]}.md`), "utf8");
   assert.match(firstUse, /Use the repository's own build, not a copy of it that may already be installed/);
   assert.doesNotMatch(firstUse, /```diff|purpose statement/, "first-use gets only the repository");
@@ -195,6 +201,7 @@ test("the purpose statement comes first, from the developer's words; design read
   assert.match(await readFile(path.join(ctx.state, "briefs", `${ids.design}.md`), "utf8"), /The developer's purpose for this branch[^\n]*\n```text\nThe developer wants the README to say feature\.\n```/);
   assert.doesNotMatch(await readFile(path.join(ctx.state, "briefs", `${ids.correctness}.md`), "utf8"), /purpose for this branch|The developer wrote/);
   const intent = briefIds(await fr(["mrr", "--seats", "intent"], ctx.repo, ctx.state)).intent;
+  assert.match(await frFails(["gate", "bots"], ctx.repo, ctx.state), /GitHub lookup failed \(project sample has no GitHub repository set; fr project update sample --github <owner\/repo> sets it\)/);
   assert.match(await readFile(path.join(ctx.state, "briefs", `${intent}.md`), "utf8"), /The developer wrote:\n```text\nMake the README say feature\.\n```[\s\S]*Yes, that's it\./);
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /^feature open gate at \w+: BLOCKED\nPurpose \(from the developer's messages, by gpt-5\.6-sol\):\nThe developer wants the README to say feature\./);
 });

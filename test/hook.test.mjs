@@ -75,9 +75,10 @@ test("the prompt-submit hook keeps the developer's words in a registered repo, a
   hook("claude", { cwd: repo, prompt: "brief text" }, { FIELD_REPORT_REVIEW: "1" });
   hook("claude", { cwd: repo, prompt: "<pasted_content id=\"a\">\nnotes\n</pasted_content id=\"a\">" });
   hook("claude", { cwd: repo, prompt: "<!-- reply 2 --> agreed" });
+  hook("claude", { cwd: repo, prompt: "<requirements>keep it small</requirements>" });
 
   const captured = (await readFile(path.join(state, "captures", "sample.jsonl"), "utf8")).trim().split("\n").map((text) => JSON.parse(text));
-  assert.deepEqual(captured.map((entry) => entry.message), ["yes, do it", "yes", "from cursor", "<pasted_content id=\"a\">\nnotes\n</pasted_content id=\"a\">", "<!-- reply 2 --> agreed"]);
+  assert.deepEqual(captured.map((entry) => entry.message), ["yes, do it", "yes", "from cursor", "<pasted_content id=\"a\">\nnotes\n</pasted_content id=\"a\">", "<!-- reply 2 --> agreed", "<requirements>keep it small</requirements>"]);
   assert.equal(captured[0].branch, "side");
   assert.equal(captured[0].replyTail.length, 1024, "the last ~1 KB of the agent's text, past its tool call");
   assert.ok(captured[0].replyTail.endsWith("Shall I go ahead?"));

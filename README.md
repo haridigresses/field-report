@@ -66,7 +66,7 @@ cd ~/field-report && node scripts/install.mjs
 Install does five things:
 
 - writes `fr` and `fr-cursor-review` to `~/.local/bin`;
-- links the skills (`field-report`, `brr`, `fr-grill-me`, `fr-ask-questions`) into each agent host it finds;
+- links the skills (`field-report`, `brr`, `fr-grill-me`, `fr-ask-questions`) into every agent host whose CLI is on PATH or whose config folder exists;
 - adds the hook entries for each host: one at session start, and one when the developer sends a message (Antigravity has no such event, so it gets only the first);
 - copies an example config to `~/.config/field-report/config.json` if there isn't one;
 - creates the state folder.
@@ -75,7 +75,7 @@ It also prints the PATH line to add if `~/.local/bin` isn't on PATH, and it refu
 
 Codex runs a new or changed hook only after it's trusted, so open `codex` and approve the hooks under `/hooks`.
 
-The example config names more reviewer CLIs than most machines have. `fr doctor` warns about each one it can't find, and fails only when a seat has no model it can run. Trim the config to the CLIs installed.
+The example config names more reviewer CLIs than most machines have. `fr doctor` warns about each one it can't find, and fails only when a panel seat (or, with design in the panel, the purpose list) has no model whose CLI is installed. Trim the config to the CLIs installed.
 
 **To uninstall,** run `node scripts/uninstall.mjs`. It removes exactly what install added: the hook entries, the skill links into this clone and the two binaries. Add `--purge` to also delete the review history, the captured messages and the config.
 
@@ -114,7 +114,7 @@ Four more commands:
 - `fr status` shows the branch's purpose statement, reviews and findings.
 - `fr seats` shows the panel, each seat's models and the purpose models.
 - `fr ui` opens a local settings page at `http://127.0.0.1:4177/settings` for models, seats and projects.
-- `fr doctor` checks the install, the config, and that each seat has a reviewer CLI that can run on this machine.
+- `fr doctor` checks the install, the config, and that each seat's reviewer CLI is installed. It doesn't check that the model names work; a small test prompt does that.
 
 ## Choosing reviewers
 

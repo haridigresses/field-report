@@ -87,8 +87,13 @@ export async function doctor({ runtimeRoot, stateRoot, home, env = process.env, 
       if (!missing.length) { runnable.add(model.id); add("ok", `launch ${model.id}`, `${binary} found`); }
       else add("warn", `launch ${model.id}`, `${missing.join(" and ")} not on PATH; trim the config to the CLIs you have (fr ui, or ${configFileHint})`);
     }
+    // Only the panel, and the purpose models when design is in it, run on every
+    // MRR; another seat that can't run is a warning.
+    const required = new Set([...config.panel, ...(config.panel.includes("design") ? ["purpose"] : [])]);
     for (const [role, ids] of [...Object.entries(config.seats), ...(config.purpose.length ? [["purpose", config.purpose]] : [])]) {
-      if (!ids.some((id) => runnable.has(id))) add("fail", `seat ${role}`, `no model in this seat can run (${ids.join(", ")}); add one whose CLI you have (fr ui, or ${configFileHint})`);
+      if (ids.some((id) => runnable.has(id))) continue;
+      if (required.has(role)) add("fail", `seat ${role}`, `no model in this seat can run (${ids.join(", ")}); add one whose CLI you have (fr ui, or ${configFileHint})`);
+      else add("warn", `seat ${role}`, `no model in this seat can run (${ids.join(", ")}); it isn't in the panel, so MRR runs it only when asked`);
     }
   }
 

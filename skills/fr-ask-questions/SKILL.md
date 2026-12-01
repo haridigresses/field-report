@@ -31,6 +31,7 @@ If multiple reasonable interpretations exist, classify it as underspecified. Do 
 
 Ask 1–5 questions in the first pass. Prefer questions that eliminate whole branches of work.
 
+- Write the questions in your message, not through a question dialog or form tool, so the developer's answer is captured with their other messages.
 - Use numbered questions.
 - Prefer multiple-choice options (`a/b/c`) with a recommended default.
 - Include a fast path (`reply defaults`, or compact codes like `1a 2b 3c`).
