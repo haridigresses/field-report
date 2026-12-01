@@ -195,6 +195,11 @@ test("the purpose statement comes first, from the developer's words; design read
   await writeFile(out, JSON.stringify({ briefId: again, statement: null }));
   assert.match(await fr(["mrr", "--record", out], ctx.repo, ctx.state), /The purpose statement is unchanged\. Run fr mrr to brief the seats\./);
 
+  // An unchanged statement on this head isn't rerun for messages sent from another branch.
+  const other = path.join(ctx.root, "other-wt");
+  await git(["worktree", "add", "-q", "-b", "other", other], ctx.repo);
+  spawnSync(process.execPath, [cli, "hook", "prompt-submit", "claude"], { cwd: other, env: { ...process.env, FIELD_REPORT_STATE_ROOT: ctx.state }, input: JSON.stringify({ cwd: other, prompt: "Unrelated, from another worktree." }), encoding: "utf8" });
+  assert.match(await readFile(path.join(ctx.state, "captures", "sample.jsonl"), "utf8"), /"branch":"other"/);
   const seats = await fr(["mrr"], ctx.repo, ctx.state);
   const ids = briefIds(seats);
   assert.deepEqual(Object.keys(ids), ["correctness", "design", "first-use"]);
@@ -204,6 +209,10 @@ test("the purpose statement comes first, from the developer's words; design read
   assert.match(await frFails(["gate", "bots"], ctx.repo, ctx.state), /GitHub lookup failed \(project sample has no GitHub repository set; fr project update sample --github <owner\/repo> sets it\)/);
   assert.match(await readFile(path.join(ctx.state, "briefs", `${intent}.md`), "utf8"), /The developer wrote:\n```text\nMake the README say feature\.\n```[\s\S]*Yes, that's it\./);
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /^feature open gate at \w+: BLOCKED\nPurpose \(from the developer's messages, by gpt-5\.6-sol\):\nThe developer wants the README to say feature\./);
+  // On a new head, new messages bring the purpose step back once.
+  await commit(ctx.repo, "more.txt", "more\n", "More work");
+  say(ctx, "Also keep it short.");
+  assert.deepEqual(Object.keys(briefIds(await fr(["mrr"], ctx.repo, ctx.state))), ["purpose"]);
 });
 
 test("recording settles a seat once per head; a user's acceptance or a newer head clears a NO_GO", async () => {

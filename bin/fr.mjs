@@ -269,8 +269,12 @@ async function mrr(flags) {
   if (!chosen && roles.includes("design")) {
     if (!captures.length) lines.push("No messages from the developer are captured for this repository, so there is no purpose step; design runs without a purpose statement.");
     else {
+      // New messages bring the statement back only while it awaits the
+      // developer's reply, or once per new head; an unchanged statement on
+      // this head goes straight to the seats, so chatter elsewhere in the
+      // repository can't hold them up.
       const fresh = purpose ? captures.filter((entry) => entry.at > purpose.through) : captures;
-      if (fresh.length) {
+      if (fresh.length && (!purpose || purpose.changed || purpose.head !== target.head)) {
         const plan = flags.brr == null ? null : { path: text(flags, "brr"), text: await readFile(path.resolve(text(flags, "brr")), "utf8") };
         const shown = recentCaptures(fresh);
         if (model && !config.purpose.includes(model)) throw new Error(`${model} is not a purpose model (valid: ${config.purpose.join(", ")}); add it to purpose in ${configSource()} to use it`);
@@ -365,7 +369,7 @@ async function recordReview(project, state, found, raw, ran) {
 async function recordPurpose(project, state, found, raw, ran) {
   const statement = parsePurpose(raw, found);
   let changed = false;
-  await store.append(project.id, state.branch, { type: "purpose", briefId: found.id, model: ran, through: found.through }, (current) => {
+  await store.append(project.id, state.branch, { type: "purpose", briefId: found.id, model: ran, head: found.head, through: found.through }, (current) => {
     if (current.some((item) => item.type === "purpose" && item.briefId === found.id)) throw new Error(`Brief ${found.id} is already recorded`);
     const previous = latestPurpose(current)?.statement;
     if (statement == null && !previous) throw new Error("There is no purpose statement yet, so the purpose model must write one rather than return null");
