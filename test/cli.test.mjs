@@ -451,3 +451,19 @@ test("fr trr writes a cold brief, the rubric and the diff only, with a launch co
   assert.doesNotMatch(prompt, /The spec|Make the README|Body explains why|briefId/, "no spec, messages, commits or record contract");
   assert.doesNotMatch(await readFile(path.join(ctx.state, "branches", "sample", "feature.jsonl"), "utf8").catch(() => ""), /trr/);
 });
+
+test("an open first-use NO_GO survives a rebase until a later first-use GO or an acceptance", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  const firstUse = briefIds(await fr(["mrr", "--seats", "first-use"], ctx.repo, ctx.state))["first-use"];
+  await recordMrr(ctx, firstUse, envelope("NO_GO", { findings: ["Install fails"] }));
+  // Rewrite the reviewed commit without fixing it, then review the panel at the new HEAD.
+  await git(["commit", "-q", "--amend", "-m", "Add the feature, reworded"], ctx.repo);
+  const ids = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
+  for (const role of ["correctness", "design", "intent"]) await recordMrr(ctx, ids[role], envelope());
+  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /BLOCKED\n- first-use NO_GO at \w+; rerun this seat after the fix: F1: Install fails/);
+  const rerun = briefIds(await fr(["mrr", "--seats", "first-use"], ctx.repo, ctx.state))["first-use"];
+  assert.match(await readFile(path.join(ctx.state, "briefs", `${rerun}.md`), "utf8"), /- F1: Install fails/, "the rerun must account for F1");
+  assert.match(await recordMrr(ctx, rerun, envelope("GO", { resolved: ["F1"] })), /Resolved: F1\./);
+  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY on this HEAD/);
+});

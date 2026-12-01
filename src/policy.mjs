@@ -69,8 +69,12 @@ export function findingLedger(entries) {
 // A seat is decided by its reviewed commit nearest HEAD among HEAD and its
 // ancestors back to the merge base. On that head, any NO_GO finding the user
 // has not accepted blocks. A review of an earlier head carries forward.
+// A seat that runs only when asked for is decided by its latest recorded
+// review on the branch instead, so a rebase or amend can't drop its open NO_GO.
+// A reused branch name inherits it too, as the skill's "new work, new branch
+// name" advice expects.
 export function seatStatus(entries, role, { target, ancestors, ledger = findingLedger(entries) }) {
-  const heads = ancestors || new Map([[target.head, 0]]);
+  const heads = OPTIONAL_ROLES.includes(role) ? recency(entries, role) : ancestors || new Map([[target.head, 0]]);
   const mine = mrrReviews(entries).filter((review) => review.role === role && heads.has(review.head));
   if (!mine.length) return { role, state: "missing", open: [], accepted: [] };
   const head = mine.reduce((best, review) => (heads.get(review.head) < heads.get(best) ? review.head : best), mine[0].head);
@@ -86,6 +90,13 @@ export function seatStatus(entries, role, { target, ancestors, ledger = findingL
     }
   }
   return { role, state: open.length ? "blocked" : "satisfied", head, carried: head !== target.head, review: onHead.at(-1), open, accepted };
+}
+
+// Each head the seat reviewed, the most recently recorded first.
+function recency(entries, role) {
+  const heads = new Map();
+  for (const review of mrrReviews(entries).filter((item) => item.role === role).reverse()) if (!heads.has(review.head)) heads.set(review.head, heads.size);
+  return heads;
 }
 
 // One review per seat per exact head: a second look at the same code would
