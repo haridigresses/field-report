@@ -68,15 +68,15 @@ test("install writes each host's entry shape", async () => {
 
 test("install refuses to replace what is not ours, and changes nothing", async () => {
   const realDir = await sandbox(["claude", "cursor-agent"]);
-  await mkdir(path.join(realDir.home, ".cursor", "skills", "brr"), { recursive: true });
-  await assert.rejects(realDir.script("install.mjs"), /Refusing to replace .*\.cursor\/skills\/brr: it is a real directory/);
+  await mkdir(path.join(realDir.home, ".cursor", "skills", "fr-grill-me"), { recursive: true });
+  await assert.rejects(realDir.script("install.mjs"), /Refusing to replace .*\.cursor\/skills\/fr-grill-me: it is a real directory/);
   assert.ok(await missing(path.join(realDir.home, ".local", "bin", "fr")));
   assert.ok(await missing(path.join(realDir.home, ".claude", "settings.json")));
 
   const foreignLink = await sandbox(["claude"]);
   await mkdir(path.join(foreignLink.home, ".claude", "skills"), { recursive: true });
-  await symlink("/opt/other/skills/brr", path.join(foreignLink.home, ".claude", "skills", "brr"));
-  await assert.rejects(foreignLink.script("install.mjs"), /Refusing to replace .*brr: it links to \/opt\/other\/skills\/brr, not a Field Report checkout/);
+  await symlink("/opt/other/skills/fr-grill-me", path.join(foreignLink.home, ".claude", "skills", "fr-grill-me"));
+  await assert.rejects(foreignLink.script("install.mjs"), /Refusing to replace .*fr-grill-me: it links to \/opt\/other\/skills\/fr-grill-me, not a Field Report checkout/);
 
   const foreignBin = await sandbox(["claude"]);
   await mkdir(path.join(foreignBin.home, ".local", "bin"), { recursive: true });
@@ -89,8 +89,16 @@ test("install refuses to replace what is not ours, and changes nothing", async (
   await mkdir(path.join(other.home, ".local", "bin"), { recursive: true });
   await writeFile(path.join(other.home, ".local", "bin", "fr"), `#!/bin/sh\nexec "/usr/bin/node" "/elsewhere/field-report/bin/fr.mjs" "$@"\n`);
   await mkdir(path.join(other.home, ".claude", "skills"), { recursive: true });
+  await symlink(path.join(runtimeRoot, "skills", "fr-grill-me"), path.join(other.home, ".claude", "skills", "fr-grill-me"));
+  // The old brr skill's link is ours, so it goes; someone else's brr stays.
   await symlink(path.join(runtimeRoot, "skills", "brr"), path.join(other.home, ".claude", "skills", "brr"));
   await other.script("install.mjs");
+  assert.ok(await lstat(path.join(other.home, ".claude", "skills", "brr")).then(() => false, () => true), "the retired brr link is removed");
+  const keeps = await sandbox(["claude"]);
+  await mkdir(path.join(keeps.home, ".claude", "skills"), { recursive: true });
+  await symlink("/opt/other/skills/brr", path.join(keeps.home, ".claude", "skills", "brr"));
+  await keeps.script("install.mjs");
+  assert.equal(await readlink(path.join(keeps.home, ".claude", "skills", "brr")), "/opt/other/skills/brr");
   assert.match(await readFile(path.join(other.home, ".local", "bin", "fr"), "utf8"), new RegExp(`${runtimeRoot}/bin/fr\\.mjs`));
 });
 

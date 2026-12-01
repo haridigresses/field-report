@@ -1,7 +1,7 @@
 import { copyFile, constants, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createStore } from "./store.mjs";
-import { AGY_MANIFEST, addOurEntry, detectInstalledHosts, HOSTS, removeOurEntries, SKILL_NAMES } from "./hosts.mjs";
+import { AGY_MANIFEST, addOurEntry, detectInstalledHosts, HOSTS, removeOurEntries, RETIRED_SKILL_NAMES, SKILL_NAMES } from "./hosts.mjs";
 
 const BINARIES = { fr: "fr.mjs", "fr-cursor-review": "fr-cursor-review.mjs" };
 
@@ -71,6 +71,14 @@ export async function install({ runtimeRoot, home, env, execPath = process.execP
       links.push(link);
     }
   }
+  // Links of ours to skills Field Report no longer ships; anyone else's stay.
+  const retired = [];
+  for (const host of hosts) {
+    for (const name of RETIRED_SKILL_NAMES) {
+      const link = path.join(home, host.skills, name);
+      if ((await lstat(link).catch(() => null))?.isSymbolicLink() && await isOurSkillLink(link, name)) retired.push(link);
+    }
+  }
   const hookFiles = [];
   for (const host of hosts) {
     const file = path.join(home, host.hookFile);
@@ -94,6 +102,7 @@ export async function install({ runtimeRoot, home, env, execPath = process.execP
     await symlink(path.join(runtimeRoot, "skills", path.basename(link)), `${link}.next`);
     await rename(`${link}.next`, link);
   }
+  for (const link of retired) { await rm(link); lines.push(`removed the retired skill link ${link}`); }
   if (links.length) lines.push(`linked ${SKILL_NAMES.length} skills into ${[...new Set(links.map((link) => path.dirname(link)))].join(", ")}`);
   for (const { host, file, root } of hookFiles) {
     await writeJsonFile(file, addOurEntry(root, host, frBin));

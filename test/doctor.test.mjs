@@ -55,10 +55,10 @@ test("doctor fails a missing hook or skill link and a seat with no runnable mode
   const { home, env, stateRoot } = await installedHome(["codex", "claude"]);
   await writeFile(path.join(home, ".claude", "settings.json"), "{}");
   const { rm } = await import("node:fs/promises");
-  await rm(path.join(home, ".codex", "skills", "brr"));
+  await rm(path.join(home, ".codex", "skills", "fr-grill-me"));
   const results = await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => config, probe });
   assert.equal(byLabel(results, "claude hook").level, "fail");
-  assert.match(byLabel(results, "codex skills").detail, /^brr not linked/);
+  assert.match(byLabel(results, "codex skills").detail, /^fr-grill-me not linked/);
   assert.equal(byLabel(results, "launch gpt-x").level, "ok");
   assert.equal(byLabel(results, "launch spare-x").level, "warn");
   assert.match(byLabel(results, "launch cursor-x").detail, /^cursor-agent not on PATH/, "fr-cursor-review needs cursor-agent too");

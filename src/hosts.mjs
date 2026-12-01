@@ -17,7 +17,9 @@ export const HOSTS = [
   { id: "agy", binary: "agy", dirs: [".gemini/config", ".gemini/antigravity"], skills: ".gemini/config/plugins/field-report/skills", hookFile: ".gemini/config/plugins/field-report/hooks.json", shape: "plugin", events: { "session-start": "SessionStart" }, manifest: ".gemini/config/plugins/field-report/plugin.json" }
 ];
 
-export const SKILL_NAMES = ["field-report", "brr", "fr-grill-me", "fr-ask-questions"];
+export const SKILL_NAMES = ["field-report", "fr-grill-me", "fr-ask-questions"];
+// Skills earlier versions linked; install removes their links.
+export const RETIRED_SKILL_NAMES = ["brr"];
 export const AGY_MANIFEST = { name: "field-report", displayName: "Field Report", description: "Field Report skills and its SessionStart line." };
 
 // Uninstall and doctor find our entries by their exact command: a program
