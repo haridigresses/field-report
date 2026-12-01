@@ -17,7 +17,7 @@ The agent can work in Claude Code, Codex, Cursor, Antigravity or Devin. Any CLI 
 | **TRR**, tabula rasa review | When the developer asks, or on a large branch | Three fresh agents asking "should this exist, and is it the simplest shape?" | No; it's advice for the developer |
 | **BRR**, build-ready review | Before work that spans several PRs | The developer and the agent, through the `brr` skill | No; the result is a plan the developer signs off on |
 
-An MRR seat is one question, answered by one model. There are four seats, and the developer's config picks which of them make up the panel that every MRR runs:
+An MRR seat is one question, answered by one model. There are four seats. The **panel** is the seats that decide READY; the developer's config picks them, and every MRR runs them:
 
 - **correctness:** bugs, security, data integrity, error paths and tests. It reads the diff and the repository.
 - **design:** whether each piece serves the developer's purpose for the branch, and is the simplest way to. It reads the diff, the repository and the purpose statement.
@@ -46,7 +46,7 @@ Agents learn the workflow from the `field-report` skill. When a session starts i
 - **It doesn't block anything.** There are no git hooks and no wrappers around `git` or `gh`. READY and BLOCKED are information, so anyone can still commit, push or merge. The prompt hook never holds up a message.
 - **It doesn't open or merge pull requests.** The skill tells agents to wait for the developer to ask.
 - **It isn't CI.** It records model reviews; tests and CI run as before. `fr gate bots` only reads their results.
-- **It keeps the developer's messages, not whole conversations.** Only messages sent in registered repositories are kept, along with the end of the agent message each one answers. The intent seat and the purpose model read them; the other seats don't. Nothing is deleted automatically.
+- **It keeps the developer's messages, not whole conversations.** Only messages sent in registered repositories are kept, along with the end of the agent message each one answers. Those messages, pastes included, are sent to whichever models the config names for the purpose statement and the intent seat. The other seats don't see them. Nothing is deleted automatically.
 
 ## Install
 
@@ -89,7 +89,7 @@ fr project add myapp --repo ~/code/myapp --base main --github owner/myapp
 
 Each project also says where agents should file follow-up todos and keep plans for multi-PR work: GitHub Issues and `docs/plans/` by default, or Linear, Notion or Ref (`--todos`, `--plans`, or the settings page). Field Report stores only these pointers; the todos and plans live in those tools.
 
-A typical branch:
+A typical branch is below. The first `fr mrr` on a branch may only write the purpose statement; the seats come on a later run.
 
 ```sh
 git add -p && fr crr                        # brief a commit-ready review of what's staged
@@ -160,6 +160,8 @@ And sandbox commands for first-use, for the two CLIs whose own sandboxes held in
 
 - **Codex:** `workspace-write` with the sandbox folder as its workspace, `/tmp` and `$TMPDIR` excluded, and network on. Its OS sandbox blocks writes anywhere else, including the real repository.
 - **Claude Code:** its OS sandbox for shell commands, with no retry outside it and network on; file edits only inside the sandbox folder; and none of the developer's own Claude settings, which could otherwise widen what it may write.
+
+The first-use sandbox limits where the model can write, not what it can read, and network is on. The repository's own install scripts run inside it with read access to the developer's home folder, as they would for any new user.
 
 These limits are enforced by each CLI's own permission rules, so they are only as strong as those rules. `rg` is left out of the read-only commands because `rg --pre` runs programs.
 

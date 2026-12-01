@@ -251,8 +251,9 @@ async function mrr(flags) {
     if (!config.seats[role]) throw new Error(`seats.${role} lists no models in ${configSource()}`);
     assertSeatOpen(entries, role, target.head);
   }
+  // --model picks the model for one named seat, or, without --seats, for the purpose step.
   const model = optional(flags, "model");
-  if (model && chosen?.length !== 1) throw new Error("--model picks one seat's model; name that seat with --seats <seat>");
+  if (model && chosen && chosen.length !== 1) throw new Error("--model picks one seat's model; name only that seat with --seats <seat>");
   const done = (role) => entries.some((entry) => entry.type === "review" && entry.kind === "mrr" && entry.role === role && entry.head === target.head);
   const roles = chosen || config.panel.filter((role) => !done(role));
   if (!roles.length) throw new Error(`Every seat already reviewed ${short(target.head)}; fr status shows the result`);
@@ -269,15 +270,25 @@ async function mrr(flags) {
       if (fresh.length) {
         const plan = flags.brr == null ? null : { path: text(flags, "brr"), text: await readFile(path.resolve(text(flags, "brr")), "utf8") };
         const shown = recentCaptures(fresh);
-        lines.push(...await brief(project, target, { kind: "purpose", role: "purpose", model: config.purpose[0], fields: { through: fresh.at(-1).at }, prompt: (value) => purposePrompt(project, value, { previous: purpose?.statement, captures: shown, plan }) }));
-        if (config.purpose.length > 1) lines.push(`  other purpose models, if this one cannot start: ${config.purpose.slice(1).join(", ")}`);
+        if (model && !config.purpose.includes(model)) throw new Error(`${model} is not a purpose model (valid: ${config.purpose.join(", ")}); add it to purpose in ${configSource()} to use it`);
+        lines.push(...await brief(project, target, { kind: "purpose", role: "purpose", model: model || config.purpose[0], fields: { through: fresh.at(-1).at }, prompt: (value) => purposePrompt(project, value, { previous: purpose?.statement, captures: shown, plan }) }));
+        if (!model && config.purpose.length > 1) lines.push(`  other purpose models, if this one cannot start (fr mrr --model <id>): ${config.purpose.slice(1).join(", ")}`);
         lines.push("First the purpose statement: run the launch command, or hand the prompt file to a fresh subagent with no MCP servers, then record it with fr mrr --record <output>. The seats are briefed on the next fr mrr.");
         return lines;
       }
     }
   }
   if (roles.includes("design") && captures.length && !purpose) lines.push("No purpose statement has been written on this branch; design runs without one.");
+  if (model && !chosen) throw new Error("--model without --seats picks the purpose model, and no purpose step runs now; name the seat with --seats <seat>");
+  if (flags.brr != null) lines.push("--brr was not used: only the purpose step reads a plan, and none ran.");
 
+  // First-use writes, so it runs only where its command confines it. Checked
+  // before any seat is briefed.
+  if (roles.includes("first-use")) {
+    const listed = config.seats["first-use"];
+    const picked = model && listed.includes(model) ? model : listed[0];
+    if (!config.models[picked].launch.includes("{sandbox}")) throw new Error(`first-use model ${picked} has no {sandbox} in its launch command; the first-use seat runs only in a sandbox`);
+  }
   const ancestors = await ancestorHeads(target.repoRoot, target.head, target.baseHead);
   const intentCaptures = recentCaptures(captures);
   for (const role of roles) {
@@ -290,7 +301,9 @@ async function mrr(flags) {
     lines.push(...await brief(project, target, { role, model: model || models[0], fields, prompt, sandboxed: role === "first-use" }));
     if (!model && models.length > 1) lines.push(`  other ${role} models, if this one cannot start: ${models.slice(1).join(", ")}`);
   }
-  lines.push("Run each launch command, or hand its prompt file to a fresh subagent with no MCP servers. Then record each result: fr mrr --record <output> [--brief <id>]");
+  lines.push(roles.includes("first-use")
+    ? "Run each launch command. A review seat's prompt file may instead go to a fresh subagent with no MCP servers, but run first-use only with its printed command: a subagent isn't contained. Then record each result: fr mrr --record <output> [--brief <id>]"
+    : "Run each launch command, or hand its prompt file to a fresh subagent with no MCP servers. Then record each result: fr mrr --record <output> [--brief <id>]");
   return lines;
 }
 
@@ -536,7 +549,7 @@ async function main() {
     lines = [`Config: ${configSource()}`, `panel (runs by default): ${config.panel.join(", ")}`];
     const list = (ids) => ids.map((id, index) => `${id}${index === 0 ? " (default)" : ""}`).join(", ");
     for (const role of REVIEW_ROLES.filter((item) => config.seats[item])) lines.push(`${role}: ${list(config.seats[role])}`);
-    lines.push(`purpose: ${list(config.purpose)}`);
+    if (config.purpose.length) lines.push(`purpose: ${list(config.purpose)}`);
     const unseated = Object.keys(config.models).filter((id) => !config.purpose.includes(id) && !Object.values(config.seats).some((ids) => ids.includes(id)));
     if (unseated.length) lines.push(`also configured (CRR, or add to a seat): ${unseated.join(", ")}`);
   } else if (command === "doctor") {

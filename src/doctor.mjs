@@ -87,7 +87,7 @@ export async function doctor({ runtimeRoot, stateRoot, home, env = process.env, 
       if (!missing.length) { runnable.add(model.id); add("ok", `launch ${model.id}`, `${binary} found`); }
       else add("warn", `launch ${model.id}`, `${missing.join(" and ")} not on PATH; trim the config to the CLIs you have (fr ui, or ${configFileHint})`);
     }
-    for (const [role, ids] of [...Object.entries(config.seats), ["purpose", config.purpose]]) {
+    for (const [role, ids] of [...Object.entries(config.seats), ...(config.purpose.length ? [["purpose", config.purpose]] : [])]) {
       if (!ids.some((id) => runnable.has(id))) add("fail", `seat ${role}`, `no model in this seat can run (${ids.join(", ")}); add one whose CLI you have (fr ui, or ${configFileHint})`);
     }
   }

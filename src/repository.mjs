@@ -102,6 +102,8 @@ export async function cloneHead(target, dir) {
   await mkdir(dir, { recursive: true });
   const repo = path.join(dir, "repo");
   await run("git", ["clone", "-q", "--depth", "1", "--single-branch", "--branch", target.branch, `file://${target.repoRoot}`, repo], dir, 120_000);
+  // No way back: without an origin, nothing in the sandbox can push to the real repository.
+  await run("git", ["remote", "remove", "origin"], repo);
   const head = await run("git", ["rev-parse", "HEAD"], repo);
   if (head !== target.head) throw new Error(`The first-use clone is at ${head.slice(0, 12)}, not the reviewed head ${target.head.slice(0, 12)}`);
   return dir;

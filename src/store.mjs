@@ -192,9 +192,11 @@ export function createStore(root = defaultStateRoot()) {
     return { prompt, output: path.join(root, "briefs", `${briefId}.out`) };
   }
 
-  // The developer's captured messages for a project, oldest first.
+  // The developer's captured messages for a project, oldest first. Appends
+  // aren't locked, so a torn line is skipped rather than failing every read.
   async function captures(projectId) {
-    try { return (await readFile(captureFile(projectId), "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line)); }
+    const parse = (line) => { try { return JSON.parse(line); } catch { return null; } };
+    try { return (await readFile(captureFile(projectId), "utf8")).split("\n").filter(Boolean).map(parse).filter(Boolean); }
     catch (error) { if (error.code === "ENOENT") return []; throw error; }
   }
 

@@ -35,9 +35,11 @@
       "gpt-5.6-sol"
     ],
     "design": [
-      "grok-4.6"
+      "grok-4.6",
+      "gemini-4-neon"
     ],
     "intent": [
+      "gemini-4-neon",
       "claude-opus-5-5",
       "claude-fable-5-1",
       "claude-fable-5"
@@ -53,7 +55,8 @@
     "first-use"
   ],
   "purpose": [
+    "gpt-5.6-sol",
     "claude-fable-5",
-    "claude-opus-5-5"
+    "gemini-4-neon"
   ]
 }

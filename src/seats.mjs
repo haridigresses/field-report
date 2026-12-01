@@ -87,7 +87,10 @@ export function parseConfig(raw) {
     if (!seats[role]) fail(`panel runs ${role}, but seats.${role} lists no models`);
   }
   if (new Set(raw.panel).size !== raw.panel.length) fail("panel lists a seat twice");
-  const purpose = modelList(raw.purpose, "purpose", models);
+  // Only design reads the purpose statement, so without a design seat there is no purpose step.
+  const noPurpose = raw.purpose == null || (Array.isArray(raw.purpose) && !raw.purpose.length);
+  if (noPurpose && seats.design) fail("purpose must list at least one model id, because seats.design reads the purpose statement");
+  const purpose = noPurpose ? [] : modelList(raw.purpose, "purpose", models);
   return { models, seats, panel: [...raw.panel], purpose };
 }
 

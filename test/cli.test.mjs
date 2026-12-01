@@ -1,4 +1,4 @@
-import "./seats-config.mjs";
+import { EXAMPLE_SEATS } from "./seats-config.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { access, mkdtemp, readFile, writeFile } from "node:fs/promises";
@@ -132,12 +132,26 @@ test("MRR briefs the panel: design without a purpose when nothing is captured, a
   const firstUse = await readFile(path.join(ctx.state, "briefs", `${ids["first-use"]}.md`), "utf8");
   assert.match(firstUse, /Use the repository's own build, not a copy of it that may already be installed/);
   assert.doesNotMatch(firstUse, /```diff|purpose statement/, "first-use gets only the repository");
+  assert.equal((await git(["remote"], path.join(sandbox, "repo"))).stdout.trim(), "", "the clone has no origin to push to");
   await recordMrr(ctx, ids["first-use"], envelope());
   await assert.rejects(access(sandbox), "the sandbox goes once the review is recorded");
-  assert.match(await frFails(["mrr", "--model", "x"], ctx.repo, ctx.state), /name that seat with --seats <seat>/);
+  assert.match(await frFails(["mrr", "--model", "x"], ctx.repo, ctx.state), /--model without --seats picks the purpose model, and no purpose step runs now/);
+  assert.match(await frFails(["mrr", "--seats", "correctness,design", "--model", "x"], ctx.repo, ctx.state), /name only that seat with --seats <seat>/);
+  assert.match(await fr(["mrr", "--seats", "correctness", "--brr", "plan.md"], ctx.repo, ctx.state), /--brr was not used: only the purpose step reads a plan, and none ran\./);
   assert.match(await frFails(["mrr", "--seats", "design", "--model", "not-listed"], ctx.repo, ctx.state), /not a design model/);
   assert.match(await frFails(["mrr", "--seats", "review"], ctx.repo, ctx.state), /Seats are correctness, design, intent, first-use/);
-  assert.match(await frFails(["crr", "--model", "gpt-6-astra-sandbox"], ctx.repo, ctx.state).catch(() => ""), /needs a staged diff|only a first-use brief has/);
+
+  // A first-use model whose command doesn't confine it to the sandbox is refused before any seat is briefed.
+  const config = JSON.parse(await readFile(EXAMPLE_SEATS, "utf8"));
+  config.seats["first-use"] = ["gpt-6-astra"];
+  const file = path.join(ctx.root, "config.json");
+  await writeFile(file, JSON.stringify(config));
+  await commit(ctx.repo, "next.txt", "next\n", "Next");
+  const log = path.join(ctx.state, "branches", "sample", "feature.jsonl");
+  const before = await readFile(log, "utf8");
+  const refused = await exec(process.execPath, [cli, "mrr"], { cwd: ctx.repo, env: { ...process.env, FIELD_REPORT_STATE_ROOT: ctx.state, FIELD_REPORT_CONFIG: file } }).then(() => "", (error) => error.stderr);
+  assert.match(refused, /first-use model gpt-6-astra has no \{sandbox\} in its launch command/);
+  assert.equal(await readFile(log, "utf8"), before, "no seat was briefed");
 });
 
 test("the purpose statement comes first, from the developer's words; design reads it and intent reads the words", async () => {
@@ -150,7 +164,11 @@ test("the purpose statement comes first, from the developer's words; design read
   const first = await fr(["mrr", "--brr", plan], ctx.repo, ctx.state);
   const { purpose: purposeId } = briefIds(first);
   assert.deepEqual(Object.keys(briefIds(first)), ["purpose"], "no seat is briefed before the statement");
-  assert.match(first, /launch: cd '[^']+' && FIELD_REPORT_REVIEW=1 claude --print .*--model claude-fable-5 /);
+  assert.match(first, /launch: cd '[^']+' && FIELD_REPORT_REVIEW=1 codex exec -m gpt-5\.6-sol /);
+  assert.match(first, /other purpose models, if this one cannot start \(fr mrr --model <id>\): claude-fable-5, gemini-4-neon/);
+  const fallback = await fr(["mrr", "--model", "claude-fable-5"], ctx.repo, ctx.state);
+  assert.match(fallback, /^purpose: brief \w+, model claude-fable-5$/m, "the next purpose model can be briefed");
+  assert.match(await frFails(["mrr", "--model", "grok-4.6"], ctx.repo, ctx.state), /grok-4\.6 is not a purpose model/);
   const prompt = await readFile(path.join(ctx.state, "briefs", `${purposeId}.md`), "utf8");
   assert.match(prompt, /sent from branch feature\nThe developer wrote:\n```text\nMake the README say feature\.\n```/);
   assert.match(prompt, /A build plan the developer signed off \([^)]*plan\.md\):[\s\S]*Arc one ships the CLI/);
@@ -178,7 +196,7 @@ test("the purpose statement comes first, from the developer's words; design read
   assert.doesNotMatch(await readFile(path.join(ctx.state, "briefs", `${ids.correctness}.md`), "utf8"), /purpose for this branch|The developer wrote/);
   const intent = briefIds(await fr(["mrr", "--seats", "intent"], ctx.repo, ctx.state)).intent;
   assert.match(await readFile(path.join(ctx.state, "briefs", `${intent}.md`), "utf8"), /The developer wrote:\n```text\nMake the README say feature\.\n```[\s\S]*Yes, that's it\./);
-  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /^feature open gate at \w+: BLOCKED\nPurpose \(from the developer's messages, by claude-fable-5\):\nThe developer wants the README to say feature\./);
+  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /^feature open gate at \w+: BLOCKED\nPurpose \(from the developer's messages, by gpt-5\.6-sol\):\nThe developer wants the README to say feature\./);
 });
 
 test("recording settles a seat once per head; a user's acceptance or a newer head clears a NO_GO", async () => {
@@ -318,7 +336,7 @@ test("the return contract comes before the diff, and --record stores the model t
   const file = path.join(ctx.root, "intent.json");
   await writeFile(file, JSON.stringify(envelope()));
   const intent = briefIds(await fr(["mrr", "--seats", "intent"], ctx.repo, ctx.state)).intent;
-  assert.match(await frFails(["mrr", "--record", file, "--brief", intent, "--model", "gpt-6-astra"], ctx.repo, ctx.state), /gpt-6-astra is not a intent model \(valid: claude-opus-5-5, claude-fable-5-1, claude-fable-5\)/);
+  assert.match(await frFails(["mrr", "--record", file, "--brief", intent, "--model", "gpt-6-astra"], ctx.repo, ctx.state), /gpt-6-astra is not a intent model \(valid: gemini-4-neon, claude-opus-5-5, claude-fable-5-1, claude-fable-5\)/);
   assert.match(await fr(["mrr", "--record", file, "--brief", intent, "--model", "claude-fable-5"], ctx.repo, ctx.state), /Recorded intent GO by claude-fable-5/);
   assert.match(await fr(["mrr", "--record", file, "--brief", ids.design], ctx.repo, ctx.state), /Recorded design GO by grok-4\.6/, "without --model, the brief's model");
 });

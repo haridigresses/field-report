@@ -59,7 +59,7 @@ First-use is different: its brief comes with a sandbox folder holding a fresh cl
 
 Record the raw output with `fr crr --record <file>` or `fr mrr --record <file>`, adding `--model <id>` when the model that ran isn't the one the brief named; Field Report records the model that ran and refuses an MRR model the seat doesn't list. Pass `--brief <id>` when several briefs are open; Field Report otherwise finds the open brief for this branch and HEAD.
 
-If a seat's default model can't start, brief the next model that `fr seats` lists for that seat with `fr mrr --seats <seat> --model <id>`. Only listed models fill a seat; adding one is the developer's config edit (`fr ui`, or the config file). Once a reviewer has returned a result, record that result rather than trying another model. If a run hangs or returns something the recorder can't read, retry or resume that same reviewer.
+If a seat's default model can't start, brief the next model that `fr seats` lists for that seat with `fr mrr --seats <seat> --model <id>`; for the purpose statement, `fr mrr --model <id>`. Only listed models fill a seat; adding one is the developer's config edit (`fr ui`, or the config file). Once a reviewer has returned a result, record that result rather than trying another model. If a run hangs or returns something the recorder can't read, retry or resume that same reviewer.
 
 Record the output as the reviewer wrote it. If it is malformed, ask the same reviewer to fix the format; editing a verdict, a finding or a purpose statement yourself would make the record meaningless.
 

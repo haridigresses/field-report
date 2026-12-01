@@ -45,7 +45,8 @@ test("the config rejects malformed models, seats, panel and purpose", () => {
   assert.throws(broken((raw) => { delete raw.seats.design; }), /panel runs design, but seats\.design lists no models/);
   assert.throws(broken((raw) => { raw.panel = ["review"]; }), /panel has unknown seat review/);
   assert.throws(broken((raw) => { raw.panel = []; }), /panel must list the seats/);
-  assert.throws(broken((raw) => { delete raw.purpose; }), /purpose must list at least one model id/);
+  assert.throws(broken((raw) => { delete raw.purpose; }), /purpose must list at least one model id, because seats\.design reads/);
+  assert.doesNotThrow(broken((raw) => { delete raw.purpose; delete raw.seats.design; raw.panel = ["correctness"]; }), "no design seat, no purpose step");
   assert.throws(broken((raw) => { raw.seats.design = ["not-a-model"]; }), /seats\.design lists "not-a-model", which is not in models/);
   assert.throws(broken((raw) => { raw.seats.design = ["grok-4.6", "grok-4.6"]; }), /lists a model twice/);
   assert.throws(broken((raw) => { raw.seats["cheap-review"] = ["grok-4.6"]; }), /unknown seat cheap-review/);
@@ -74,14 +75,14 @@ test("a missing config file explains how to create one", () => {
   } finally { process.env.FIELD_REPORT_CONFIG = previous; useConfig(null); }
 });
 
-test("fr seats prints the panel and the unseated models", async () => {
+test("fr seats prints the panel, the seats and the purpose models", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "fr-seats-cli-"));
   const file = path.join(dir, "config.json");
   await writeFile(file, JSON.stringify(clone()));
   const { stdout } = await exec(process.execPath, [path.resolve("bin/fr.mjs"), "seats"], { env: { ...process.env, FIELD_REPORT_CONFIG: file } });
   assert.match(stdout, new RegExp(`Config: ${file}`));
-  assert.match(stdout, /^intent: claude-opus-5-5 \(default\), claude-fable-5-1, claude-fable-5$/m);
+  assert.match(stdout, /^intent: gemini-4-neon \(default\), claude-opus-5-5, claude-fable-5-1, claude-fable-5$/m);
   assert.match(stdout, /^panel \(runs by default\): correctness, design, first-use$/m);
-  assert.match(stdout, /^purpose: claude-fable-5 \(default\), claude-opus-5-5$/m);
-  assert.match(stdout, /^also configured \(CRR, or add to a seat\): gemini-4-neon$/m);
+  assert.match(stdout, /^purpose: gpt-5\.6-sol \(default\), claude-fable-5, gemini-4-neon$/m);
+  assert.doesNotMatch(stdout, /also configured/, "every example model has a place");
 });
