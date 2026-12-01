@@ -43,7 +43,7 @@ async function writeJson(file, value) {
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
 // A project points at two outside places: where agents file todos and where
-// BRR plans live. Each is a service plus an optional free-text reference.
+// multi-PR plans live. Each is a service plus an optional free-text reference.
 // Field Report stores only the pointer. Changing the service drops the old
 // reference unless the same update names one.
 export const TODO_SERVICES = ["github", "linear", "notion", "ref"];

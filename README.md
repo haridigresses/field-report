@@ -27,10 +27,10 @@ A reviewer returns GO or NO_GO, with findings, open questions and scores. In MRR
 ## How it works
 
 1. **Capture.** In a registered repository, a prompt hook keeps each message the developer sends, word for word, with the end of the agent message it answers where the host's transcript gives it (Claude Code, Codex and Cursor; Devin's hook doesn't name a transcript, and Antigravity has no prompt hook).
-2. **Brief.** On a branch, `fr mrr` (or `fr crr`) writes one prompt file per seat. Each holds fixed rubric text and the exact diff under review, so reviewers never need to run git. Design also gets the spec, which is the description of the branch's open pull request; intent gets the spec and the developer's captured messages. Nothing the agent wrote goes in: no notes, commit messages or decisions. `fr` then prints the command that launches each seat's model, filled in from the developer's config.
+2. **Brief.** On a branch, `fr mrr` (or `fr crr`) writes one prompt file per seat. Each holds fixed rubric text and the exact diff under review, so reviewers never need to run git. Design also gets the spec, which is the description of the branch's open pull request; intent gets the spec and the developer's captured messages, this branch's first, then other branches' most recent first, up to about 200 KB, with a count of any left out. Nothing the agent wrote goes in: no notes, commit messages or decisions. `fr` then prints the command that launches each seat's model, filled in from the developer's config.
 3. **Review.** The agent runs those commands. Each reviewer runs read-only and prints a JSON verdict as text.
 4. **Record.** `fr mrr --record <output>` stores the verdict in the branch's log and gives each finding an id (`F1`, `F2`, …).
-5. **Gate.** `fr gate open` says READY when every seat has reviewed HEAD with a GO, or a NO_GO whose findings the developer accepted. It says CARRIED when a seat relies on an earlier commit's review, naming the seat and how many lines changed since; the developer can rerun the seat or skip the rerun for that HEAD. Otherwise it says BLOCKED. `fr gate bots` also checks the pull request's CI results and unresolved review threads.
+5. **Gate.** `fr gate open` says READY when every seat has reviewed HEAD with a GO, or a NO_GO whose findings the developer accepted. It says CARRIED when a seat relies on an earlier commit's review, naming the seat and how many lines changed since; the developer can rerun the seat or skip the rerun for that HEAD, and the skip records the carried seats and lines. Otherwise it says BLOCKED, still naming any carried seats. `fr gate bots` also checks the pull request's CI results and unresolved review threads.
 
 Agents learn the workflow from the `field-report` skill. When a session starts in a registered repo or one of its worktrees, a small hook tells the agent "Field Report is active here." Nothing is added to the repository itself, so teammates who don't use Field Report never see it.
 
@@ -39,9 +39,10 @@ Agents learn the workflow from the `field-report` skill. When a session starts i
 - **It doesn't run reviewers.** It prints the commands, and the agent runs them.
 - **It doesn't block anything.** There are no git hooks and no wrappers around `git` or `gh`. The gate is information, so anyone can still commit, push or merge.
 - **It doesn't check the spec or product questions.** The developer approves the spec in chat, and the skill tells agents that an unanswered product question means the branch isn't ready; `fr` checks neither.
-- **It doesn't open, edit or merge pull requests.** It only reads the open pull request's description and checks with `gh`.
+- **It doesn't open, edit or merge pull requests.** It only reads the open pull request's description and checks with `gh`. The skill has the agent open the draft pull request and mark it ready at READY; merging stays with the developer.
 - **It isn't CI.** It records model reviews; tests and CI run as before. `fr gate bots` only reads their results.
 - **It doesn't keep conversations.** It keeps the developer's own messages in registered repositories, for the intent seat; not the agent's side of the conversation beyond the end of the message each one answers.
+- **It can't tell a person from a script.** The prompt hook keeps every prompt sent to a host session in a registered repository. Scripted or automated runs (a CLI driven from a script, a scheduled job) should set `FIELD_REPORT_REVIEW=1`, which every reviewer launch command already does; otherwise their prompts are kept as if the developer wrote them. The variable also silences the SessionStart line, so such a run isn't told Field Report is active.
 
 ## Install
 
@@ -185,7 +186,7 @@ These limits are enforced by each CLI's own permission rules, so they are only a
 | Devin | `~/.config/devin/config.json` | `~/.config/devin/skills` |
 | Antigravity | `~/.gemini/config/plugins/field-report/hooks.json` | `~/.gemini/config/plugins/field-report/skills` |
 
-The SessionStart hook runs `~/.local/bin/fr hook session-start`. In a registered repository it adds one line of context saying Field Report is active, in the JSON shape that host expects. Anywhere else it prints `{}`, which hosts treat as nothing to add. The prompt-submit hook (`UserPromptSubmit`, or Cursor's `beforeSubmitPrompt`) runs `~/.local/bin/fr hook prompt-submit <host>` and adds the developer's message to the capture log in a registered repository; it skips host notices and prompts sent to subagents. Both always exit 0, and both stay silent when `FIELD_REPORT_REVIEW` is set.
+The SessionStart hook runs `~/.local/bin/fr hook session-start`. In a registered repository it adds one line of context saying Field Report is active, in the JSON shape that host expects. Anywhere else it prints `{}`, which hosts treat as nothing to add. The prompt-submit hook (`UserPromptSubmit`, or Cursor's `beforeSubmitPrompt`) runs `~/.local/bin/fr hook prompt-submit <host>` and adds the developer's message to the capture log in a registered repository; it skips host notices and prompts sent to subagents. Both always exit 0, and both stay silent when `FIELD_REPORT_REVIEW` is set; set it for any scripted run whose prompts aren't the developer's.
 
 `fr --help` lists every command and flag.
 

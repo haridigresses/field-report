@@ -21,7 +21,7 @@ Before building, write a short spec: the problem, the proposed solution, basic a
 
 The developer approves the spec in chat. That review is the check against invented requirements, so don't start building until they have approved it.
 
-Once the first commit is pushed, open a draft pull request with the spec as its description. Keep the description current: when direction changes, update the spec there and tell the developer what changed. Reviewers read the description of the branch's open pull request as the spec. Post review results and other notes as pull request comments, not in the description.
+Once the first commit is pushed, open a draft pull request yourself, with the spec as its description. Keep the description current: when direction changes, update the spec there and tell the developer what changed. Reviewers read the description of the branch's open pull request as the spec. Post review results and other notes as pull request comments, not in the description.
 
 ## The reviews
 
@@ -42,8 +42,8 @@ A brief holds only fixed rubric text, the diff, the spec and the developer's cap
 Record each seat's result, then check `fr gate open`:
 
 - **READY**: every seat has reviewed HEAD.
-- **CARRIED**: a seat is relying on an earlier commit's review. The gate names the seat and how many lines changed since. Rerun those seats, or, if the developer decides the change since is too small to matter, record their decision with `fr skip --actor <their name>`. A skip turns CARRIED into READY for that HEAD only. Record it only when the developer said so.
-- **BLOCKED**: a seat is missing, a NO_GO is open, or the checkout doesn't match.
+- **CARRIED**: a seat is relying on an earlier commit's review. The gate names the seat and how many lines changed since. Before the pull request is ready, rerun those seats, or, if the developer decides the change since is too small to matter, record their decision with `fr skip --actor <their name>`. A skip turns CARRIED into READY for that HEAD only, and records the carried seats and the lines changed since each. Record it only when the developer said so.
+- **BLOCKED**: a seat is missing, a NO_GO is open, or the checkout doesn't match. The gate still names any carried seats, so you know what to rerun once the block is fixed.
 
 How seats work:
 
@@ -52,7 +52,7 @@ How seats work:
 - A seat's rerun brief lists its open findings by ID. The reviewer must account for each one as resolved or still present, so a GO can't silently drop one.
 - Reviewer questions are printed with the gate. A question that needs the developer goes to them; until they answer it, the branch isn't ready.
 
-After the first full panel, keep using CRR through feature work and bot fixes. HEAD moving is not a reason to rerun MRR. Rerun when the developer asks for a final MRR. If the change since the last panel looks too small to matter, say so and let the developer decide; diff size is a rough proxy for risk, not the test.
+After the first full panel, keep using CRR through feature work and bot fixes. HEAD moving is not a reason to rerun MRR. Once the pull request is ready, the gate turning CARRIED during bot and CI fixes is expected: do nothing about it until the developer asks for a final MRR. If the change since the last panel looks too small to matter, say so and let the developer decide; diff size is a rough proxy for risk, not the test.
 
 **TRR (tabula rasa review)** is an unrecorded second opinion on whether the shape is right. Run it when the developer asks, or suggest it on a long or complex branch (ten or more commits, or thousands of lines, as rough signs) and wait for a yes. `fr trr` writes a fully cold brief, the rubric and the diff only, and prints a launch command for each panel seat's default model. Give the reviewers nothing else: not the conversation, the spec, the MRR findings, or the history of the branch. Present the writeups under their own heading, each with its stay-or-rebuild call. Cuts the developer accepts become new commits with CRR as usual. A TRR doesn't call for an MRR; if the developer asked for both, run them side by side.
 
@@ -64,7 +64,7 @@ First-use is different: its brief comes with a sandbox folder holding a fresh cl
 
 Record the raw output with `fr crr --record <file>` or `fr mrr --record <file>`, adding `--model <id>` when the model that ran isn't the one the brief named; Field Report records the model that ran and refuses an MRR model the seat doesn't list. Pass `--brief <id>` when several briefs are open; Field Report otherwise finds the open brief for this branch and HEAD.
 
-If a seat's default model can't start, brief the next model that `fr seats` lists for that seat with `fr mrr --seats <seat> --model <id>`. Only listed models fill a seat; adding one is the developer's config edit (`fr ui`, or the config file). Once a reviewer has returned a result, record that result rather than trying another model. If a run hangs or returns something the recorder can't read, retry or resume that same reviewer.
+If a seat's default model can't start, brief the next model that `fr seats` lists for that seat with `fr mrr --seats <seat> --model <id>`. A seat has one live MRR brief: any new brief for it (another model, a new HEAD, changed findings) voids the earlier open one, which can no longer be recorded. Only listed models fill a seat; adding one is the developer's config edit (`fr ui`, or the config file). Once a reviewer has returned a result, record that result rather than trying another model. If a run hangs or returns something the recorder can't read, retry or resume that same reviewer.
 
 Record the output as the reviewer wrote it. If it is malformed, ask the same reviewer to fix the format; editing a verdict or finding yourself would make the record meaningless.
 
@@ -92,7 +92,7 @@ For work that spans several pull requests, write the plan in the project's plan 
 
 ## Pull requests, bots and CI
 
-The draft pull request carries the spec from the first push. Mark it ready for review only when `fr gate open` says READY. Merging is the developer's call, and happens only when they ask.
+The draft pull request carries the spec from the first push. When `fr gate open` says READY, mark it ready for review yourself; not before. Merging is the developer's call, and happens only when they ask.
 
 Once the pull request is ready, give its review bots time to post; some review every push, others only on open or on request. `fr gate bots` lists failing or missing CI checks and unresolved review threads. For each bot comment, fix it or reply with why not, then resolve the thread. A thread with a comment from a person is theirs to resolve: fix or reply, and leave it open for them. An empty check list means CI hasn't been seen, not that it passed. Before calling a failure a flake, read the failing job's log. If it is still borderline, one seated model's opinion is a reasonable tiebreaker.
 
