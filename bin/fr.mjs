@@ -198,6 +198,15 @@ function firstUsePrompt(brief, sandbox) {
   ].join("\n\n")}\n`;
 }
 
+// One live brief per MRR seat: an older brief is void once a newer one for
+// its seat exists, so it is neither reused nor recorded.
+function newestBriefs(entries) {
+  const newest = new Map();
+  for (const entry of entries) if (entry.type === "brief" && entry.kind === "mrr") newest.set(entry.role, entry.id);
+  return newest;
+}
+const isVoid = (entry, newest) => entry.kind === "mrr" && newest.get(entry.role) !== entry.id;
+
 // Findings lists a brief carries; one that differs makes a new brief.
 const same = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
 
@@ -207,17 +216,24 @@ const same = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
 async function brief(project, target, { role, model, fields = {}, prompt, sandboxed = false }) {
   const entries = await store.log(project.id, target.branch);
   const recorded = new Set(entries.filter((entry) => entry.type === "review").map((entry) => entry.briefId));
-  const open = entries.find((entry) => entry.type === "brief" && !recorded.has(entry.id) && entry.kind === target.kind && entry.role === role && entry.head === target.head && entry.baseHead === target.baseHead && entry.tree === target.tree && (entry.model ?? null) === (model ?? null) && same(entry.prior, fields.prior) && same(entry.accepted, fields.accepted));
+  const newest = newestBriefs(entries);
+  const open = entries.find((entry) => entry.type === "brief" && !recorded.has(entry.id) && !isVoid(entry, newest) && entry.kind === target.kind && entry.role === role && entry.head === target.head && entry.baseHead === target.baseHead && entry.tree === target.tree && (entry.model ?? null) === (model ?? null) && same(entry.prior, fields.prior) && same(entry.accepted, fields.accepted));
   const value = { type: "brief", id: open?.id || randomUUID().slice(0, 8), kind: target.kind, role, model, branch: target.branch, head: target.head, baseHead: target.baseHead, ...(target.tree ? { tree: target.tree } : {}), ...fields };
-  // First-use works in a fresh clone, removed when its review is recorded. A
-  // reused brief keeps its clone: a reviewer may be working in it.
+  // First-use works in a fresh clone, removed when its review is recorded or
+  // its brief is void. A reused brief keeps its clone: a reviewer may be
+  // working in it.
   const sandbox = !sandboxed ? null
     : open?.sandbox && await access(open.sandbox).then(() => true, () => false) ? open.sandbox
     : await cloneHead(target, path.join(store.root, "sandboxes", value.id));
   const notes = [];
   const files = await store.writePrompt(value.id, await prompt(value, { sandbox, notes }));
   const launch = model ? launchCommand(model, { ...files, repo: target.repoRoot, diff: inspectCommand(value), sandbox }) : null;
-  if (!open) await store.append(project.id, target.branch, { ...value, prompt: files.prompt, ...(sandbox ? { sandbox } : {}) });
+  if (!open) {
+    await store.append(project.id, target.branch, { ...value, prompt: files.prompt, ...(sandbox ? { sandbox } : {}) });
+    // The seat's earlier open brief is void now; its sandbox clone can go.
+    const voided = entries.find((entry) => entry.type === "brief" && entry.kind === "mrr" && entry.role === role && entry.id === newest.get(role) && !recorded.has(entry.id));
+    if (voided?.sandbox) await rm(voided.sandbox, { recursive: true, force: true });
+  }
   return [`${role}: brief ${value.id}${open ? " (already open; prompt refreshed)" : ""}${model ? `, model ${model}` : ""}`, `  prompt: ${files.prompt}`, `  output: ${files.output}`,
     ...(sandbox ? [`  sandbox: ${sandbox}`] : []), ...notes, ...(launch ? [`  launch: ${launch}`] : [])];
 }
@@ -337,16 +353,18 @@ async function record(kind, flags) {
   const entries = await store.log(project.id, state.branch);
   const recorded = new Set(entries.filter((entry) => entry.type === "review").map((entry) => entry.briefId));
   const briefs = entries.filter((entry) => entry.type === "brief" && entry.kind === kind);
+  const newest = newestBriefs(entries);
   const wanted = optional(flags, "brief") || (typeof parsed.briefId === "string" ? parsed.briefId : null);
   let found;
   if (wanted) {
     found = briefs.find((entry) => entry.id === wanted);
     if (!found) throw new Error(`No ${kind} brief ${wanted} on ${state.branch}`);
+    if (!recorded.has(found.id) && isVoid(found, newest)) throw new Error(`Brief ${found.id} is void: ${found.role} was briefed again as ${newest.get(found.role)}; record that brief's review instead`);
   } else {
     // Without an id, the brief is the one open for this branch and HEAD, and
     // for CRR the tree staged now.
     const tree = kind === "crr" ? await stagedTree() : undefined;
-    const open = briefs.filter((entry) => !recorded.has(entry.id) && entry.head === state.head && entry.tree === tree);
+    const open = briefs.filter((entry) => !recorded.has(entry.id) && !isVoid(entry, newest) && entry.head === state.head && entry.tree === tree);
     const where = `${short(state.head)}${tree ? ` with staged tree ${short(tree)}` : ""}`;
     if (!open.length) throw new Error(`No unrecorded ${kind} brief for ${state.branch} at ${where}; pass --brief <id>`);
     if (open.length > 1) throw new Error(`Several ${kind.toUpperCase()} briefs are open at ${where} (${open.map((entry) => `${entry.role} ${entry.id}${entry.model ? ` ${entry.model}` : ""}`).join(", ")}); pass --brief <id>`);
@@ -358,16 +376,9 @@ async function record(kind, flags) {
   const listed = loadConfig().seats[found.role] || [];
   if (kind === "mrr" && !listed.includes(ran)) throw new Error(`${ran} is not a ${found.role} model (valid: ${listed.join(", ") || "none"}); a seat takes only its listed models`);
   const review = validateReview({ ...normalizeReview(parsed, found), model: ran }, found);
-  // A brief written before another review of this seat was recorded may not
-  // list that review's findings; recording it could drop them unaccounted.
-  if (kind === "mrr") {
-    const ancestors = await ancestorHeads(state.root, found.head, found.baseHead);
-    const delivered = new Set((found.prior || []).map((finding) => finding.id));
-    const unseen = seatStatus(entries, found.role, { target: found, ancestors }).open.filter((finding) => !delivered.has(finding.id));
-    if (unseen.length) throw new Error(`Brief ${found.id} predates ${found.role}'s open finding${unseen.length === 1 ? "" : "s"} ${unseen.map((finding) => finding.id).join(", ")}; brief the seat again with fr mrr --seats ${found.role}`);
-  }
   const entry = await store.append(project.id, state.branch, review, (current) => {
     if (current.some((item) => item.type === "review" && item.briefId === found.id)) throw new Error(`Brief ${found.id} is already recorded`);
+    if (isVoid(found, newestBriefs(current))) throw new Error(`Brief ${found.id} is void: ${found.role} was briefed again meanwhile`);
     if (kind === "mrr") assertSeatOpen(current, found.role, found.head);
     const before = findingLedger(current).length;
     const count = review.kind === "mrr" ? review.findings.length + review.unresolved.length : 0;

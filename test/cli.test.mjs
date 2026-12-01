@@ -273,17 +273,24 @@ test("a seat rerun after a fix verifies that seat's own open findings", async ()
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /correctness NO_GO on this head.*F1: Real bug/);
 });
 
-test("a brief written before another review of its seat was recorded can't drop that review's findings", async () => {
+test("an older open brief for a seat is void once the seat is briefed again", async () => {
   const ctx = await fixture();
   await feature(ctx);
   const early = briefIds(await fr(["mrr", "--seats", "correctness"], ctx.repo, ctx.state)).correctness;
   await commit(ctx.repo, "more.txt", "more\n", "More");
   const late = briefIds(await fr(["mrr", "--seats", "correctness"], ctx.repo, ctx.state)).correctness;
-  await recordMrr(ctx, early, envelope("NO_GO", { findings: ["Real bug"] }));
-  assert.match(await frFails(["mrr", "--record", await writeOut(ctx, envelope()), "--brief", late], ctx.repo, ctx.state), new RegExp(`Brief ${late} predates correctness's open finding F1; brief the seat again`));
-  const again = briefIds(await fr(["mrr", "--seats", "correctness"], ctx.repo, ctx.state)).correctness;
-  assert.notEqual(again, late, "the new brief carries F1");
-  assert.match(await recordMrr(ctx, again, envelope("GO", { resolved: ["F1"] })), /Resolved: F1\./);
+  assert.match(await frFails(["mrr", "--record", await writeOut(ctx, envelope("NO_GO", { findings: ["Real bug"] })), "--brief", early], ctx.repo, ctx.state), new RegExp(`Brief ${early} is void: correctness was briefed again as ${late}`));
+  assert.match(await fr(["mrr", "--record", await writeOut(ctx, envelope())], ctx.repo, ctx.state), /Recorded correctness GO/, "without --brief, only the live brief is open");
+  // Another model for the same seat voids the first model's brief too.
+  await commit(ctx.repo, "again.txt", "again\n", "Again");
+  const first = briefIds(await fr(["mrr", "--seats", "intent"], ctx.repo, ctx.state)).intent;
+  const fallback = briefIds(await fr(["mrr", "--seats", "intent", "--model", "claude-fable-5-1"], ctx.repo, ctx.state)).intent;
+  assert.notEqual(first, fallback);
+  assert.notEqual(briefIds(await fr(["mrr", "--seats", "intent"], ctx.repo, ctx.state)).intent, first, "a void brief isn't reused");
+  const sandboxOf = (output) => output.match(/^  sandbox: (.+)$/m)[1];
+  const oldSandbox = sandboxOf(await fr(["mrr", "--seats", "first-use"], ctx.repo, ctx.state));
+  await fr(["mrr", "--seats", "first-use", "--model", "gpt-6-astra-sandbox"], ctx.repo, ctx.state);
+  await assert.rejects(access(oldSandbox), "a void first-use brief's clone goes");
 });
 
 async function writeOut(ctx, value) {
