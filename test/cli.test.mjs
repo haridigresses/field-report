@@ -104,6 +104,7 @@ test("CRR briefs the staged tree, records against it, and never touches the MRR 
   assert.match(prompt, /```diff\ndiff --git a\/README\.md b\/README\.md\n[\s\S]*-feature\n\+staged\n```/, "the staged change, HEAD..tree, is in the brief");
   assert.doesNotMatch(prompt, /git diff --no-ext-diff/);
   assert.match(prompt, /Try to falsify the change\./);
+  assert.doesNotMatch(prompt, /documents it names|merge-ready/, "reviewers aren't pointed at the repository's own review docs");
   assert.doesNotMatch(prompt, /approved spec|There is no spec|The developer wrote/, "CRR gets neither the spec nor the messages");
   const file = path.join(ctx.root, "crr.json");
   await writeFile(file, `Reviewed the staged tree.\n\n${JSON.stringify(envelope("NO_GO", { findings: ["Gap the author should fix"] }))}\n`);

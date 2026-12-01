@@ -170,7 +170,7 @@ function reviewPrompt(project, brief, { inventory, diff, spec, captures }) {
       ? `The diff is too large to include here. Inspect it with this read-only command:\n${inspectCommand(brief)}\nRead any file in the checkout for context.`
       : "The change under review is the exact diff at the end of this brief, after the return instructions. You don't need to run git; read any file in the checkout for context.",
     `Changed files (${inventory.files.length}; +${inventory.additions} −${inventory.deletions}):\n${files}`,
-    "Try to falsify the change. Judge it against the repository's own documentation (its README and the documents it names). A spec, where one is given, is context, not a limit on what to look at.",
+    "Try to falsify the change. A spec, where one is given, is context, not a limit on what to look at.",
     "Stay read-only. Do not run fr, use MCP servers, or ask for the author's conversation; the diff and the files in the checkout are your evidence. Do not defer to the author's framing, passing tests, or other reviewers."
   ];
   if (brief.kind === "mrr") sections.push("Findings are defects that should block this change: bugs, broken invariants, security or data problems, a piece that should not exist, or a change too broad to assess. Weigh likelihood and blast radius; an unlikely edge case that fails safely belongs in the summary. If accepting the change depends on a product choice the developer hasn't made, put it in questions as a plain question for the developer; a question alone is not a NO_GO, and do not pick the answer.");
