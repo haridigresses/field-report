@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -46,4 +46,45 @@ test("the SessionStart hook answers as soon as the payload is complete, even wit
   });
   assert.equal(code, 0);
   assert.ok(Date.now() - started < 1500, "no wait for EOF or the 2s fallback");
+});
+
+test("the prompt-submit hook keeps the developer's words in a registered repo, and nothing else", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "fr-capture-"));
+  const repo = path.join(root, "repo"), worktree = path.join(root, "wt"), elsewhere = path.join(root, "elsewhere"), state = path.join(root, "state");
+  await exec("git", ["init", "-q", "-b", "main", repo]);
+  await exec("git", ["-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
+  await exec("git", ["worktree", "add", "-q", "-b", "side", worktree], { cwd: repo });
+  await exec("git", ["init", "-q", elsewhere]);
+  const env = { ...process.env, FIELD_REPORT_STATE_ROOT: state };
+  await exec(process.execPath, [cli, "project", "add", "sample", "--repo", repo], { env });
+  const hook = (host, payload, extra = {}) => spawnSync(process.execPath, [cli, "hook", "prompt-submit", host], { cwd: elsewhere, env: { ...env, ...extra }, input: JSON.stringify(payload), encoding: "utf8" });
+  const transcript = path.join(root, "t.jsonl");
+  const line = (value) => `${JSON.stringify(value)}\n`;
+  await writeFile(transcript, [
+    line({ type: "user", message: { content: "earlier question" } }),
+    line({ type: "assistant", message: { content: [{ type: "text", text: `${"x".repeat(2000)}Shall I go ahead?` }] } }),
+    line({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash" }] } }),
+    line({ type: "user", message: { content: [{ type: "tool_result", content: "ok" }] } })
+  ].join(""));
+
+  assert.deepEqual([hook("claude", { cwd: worktree, prompt: "yes, do it", transcript_path: transcript }).status, hook("claude", { cwd: worktree, prompt: "yes" }).stdout], [0, "{}\n"]);
+  assert.equal(hook("cursor", { workspace_roots: [repo], prompt: "from cursor", transcript_path: transcript }).stdout, "{\"continue\":true}\n", "Cursor gets the reply it expects");
+  hook("claude", { cwd: elsewhere, prompt: "not a project" });
+  hook("claude", { cwd: repo, prompt: "<task-notification>\n<task-id>b1</task-id>" });
+  hook("claude", { cwd: repo, prompt: "brief text" }, { FIELD_REPORT_REVIEW: "1" });
+  hook("claude", { cwd: repo, prompt: "<pasted_content id=\"a\">\nnotes\n</pasted_content id=\"a\">" });
+  hook("claude", { cwd: repo, prompt: "<!-- reply 2 --> agreed" });
+
+  const captured = (await readFile(path.join(state, "captures", "sample.jsonl"), "utf8")).trim().split("\n").map((text) => JSON.parse(text));
+  assert.deepEqual(captured.map((entry) => entry.message), ["yes, do it", "yes", "from cursor", "<pasted_content id=\"a\">\nnotes\n</pasted_content id=\"a\">", "<!-- reply 2 --> agreed"]);
+  assert.equal(captured[0].branch, "side");
+  assert.equal(captured[0].replyTail.length, 1024, "the last ~1 KB of the agent's text, past its tool call");
+  assert.ok(captured[0].replyTail.endsWith("Shall I go ahead?"));
+  assert.equal(captured[1].replyTail, undefined, "no transcript, no tail");
+  assert.equal(captured[2].replyTail, undefined, "only Claude's transcript is read");
+});
+
+test("hooks run from a reviewer launch stay silent", () => {
+  const result = spawnSync(process.execPath, [cli, "hook", "session-start"], { cwd: process.cwd(), env: { ...process.env, FIELD_REPORT_REVIEW: "1" }, input: "{}", encoding: "utf8" });
+  assert.deepEqual([result.status, result.stdout], [0, "{}\n"]);
 });

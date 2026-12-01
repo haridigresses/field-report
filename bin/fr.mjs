@@ -6,11 +6,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeReview, parseEnvelope } from "../src/envelope.mjs";
 import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, openReasons, readyLabel, REVIEW_ROLES, seatStatus, validateReview } from "../src/policy.mjs";
-import { ancestorHeads, checkout, commitMessages, crrTarget, diffInventory, diffText, gitCommonDir, inspectCommand, mrrTarget, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
+import { ancestorHeads, branchAt, checkout, commitMessages, crrTarget, diffInventory, diffText, gitCommonDir, inspectCommand, mrrTarget, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
 import { configPath, configSource, launchCommand, loadConfig } from "../src/seats.mjs";
 import { createStore, defaultStateRoot, destinationTarget } from "../src/store.mjs";
 import { doctor, formatDoctor } from "../src/doctor.mjs";
-import { payloadDirs, sessionStartOutput } from "../src/hosts.mjs";
+import { HOSTS, payloadDirs, sessionStartOutput } from "../src/hosts.mjs";
+import { isHostNotice, replyTail } from "../src/capture.mjs";
 
 const runtimeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const store = createStore();
@@ -36,6 +37,7 @@ fr seats
 fr doctor
 fr ui [--port <n>]
 fr hook session-start                         SessionStart hook: one line in a registered repo, else {}
+fr hook prompt-submit <host>                  prompt-submit hook: keeps the developer's message in a registered repo
 
 Seats: ${REVIEW_ROLES.join(", ")}. Field Report prints launch commands; it does not run reviewers, open pull requests, or merge.`;
 }
@@ -339,14 +341,24 @@ async function readStdin() {
   });
 }
 
+// Reviewer launch commands set FIELD_REPORT_REVIEW, so a reviewer CLI run in
+// a registered repo neither hears that Field Report is active nor has its
+// brief captured as the developer's words.
+const inReviewerRun = () => Boolean(process.env.FIELD_REPORT_REVIEW);
+
+async function readPayload() {
+  let payload = {};
+  try { payload = JSON.parse((await readStdin()).trim() || "{}") || {}; } catch {}
+  return typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+}
+
 // One line of fact for a registered repository, an empty JSON object
 // elsewhere (some hosts parse stdout as JSON and reject an empty one), and
 // always exit 0 so a host session never fails on Field Report.
 async function sessionStart() {
   try {
-    let payload = {};
-    try { payload = JSON.parse((await readStdin()).trim() || "{}") || {}; } catch {}
-    if (typeof payload !== "object" || Array.isArray(payload)) payload = {};
+    if (inReviewerRun()) return process.stdout.write("{}\n");
+    const payload = await readPayload();
     const projects = await store.projects();
     for (const dir of payloadDirs(payload, process.cwd())) {
       const match = await projectFor(projects, dir);
@@ -356,6 +368,29 @@ async function sessionStart() {
     }
   } catch {}
   process.stdout.write("{}\n");
+}
+
+// Appends the developer's message to the project's capture log, with the end
+// of the agent message it answers where the host's transcript gives it. It
+// never blocks the prompt and always exits 0.
+async function promptSubmit(hostId) {
+  try {
+    if (!inReviewerRun()) {
+      const payload = await readPayload();
+      const message = typeof payload.prompt === "string" ? payload.prompt : "";
+      if (message.trim() && !isHostNotice(message.trimStart())) {
+        const projects = await store.projects();
+        for (const dir of payloadDirs(payload, process.cwd())) {
+          const match = await projectFor(projects, dir);
+          if (!match) continue;
+          const reply = hostId === "claude" && typeof payload.transcript_path === "string" ? await replyTail(payload.transcript_path).catch(() => null) : null;
+          await store.capture(match.id, { branch: await branchAt(dir), cwd: dir, message, ...(reply ? { replyTail: reply } : {}) });
+          break;
+        }
+      }
+    }
+  } catch {}
+  process.stdout.write(hostId === "cursor" ? "{\"continue\":true}\n" : "{}\n");
 }
 
 async function main() {
@@ -400,8 +435,9 @@ async function main() {
     const { startServer } = await import("../src/server.mjs");
     return startServer(port);
   } else if (command === "hook") {
-    if (positional[0] !== "session-start") throw new Error("Use fr hook session-start");
-    return sessionStart();
+    if (positional[0] === "session-start") return sessionStart();
+    if (positional[0] === "prompt-submit" && HOSTS.some((host) => host.id === positional[1])) return promptSubmit(positional[1]);
+    throw new Error(`Use fr hook session-start, or fr hook prompt-submit <${HOSTS.map((host) => host.id).join("|")}>`);
   } else throw new Error(`Unknown command: ${command}\n\n${usage()}`);
   process.stdout.write(`${lines.join("\n")}\n`);
 }

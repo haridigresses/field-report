@@ -38,6 +38,7 @@ const byLabel = (results, label) => results.find((item) => item.label === label)
 test("launchBinary reads the program a template runs", () => {
   assert.equal(launchBinary("cd {repo} && codex exec -m x"), "codex");
   assert.equal(launchBinary("cd {repo} && command claude --print"), "claude");
+  assert.equal(launchBinary("cd {repo} && FIELD_REPORT_REVIEW=1 A_B=c codex exec"), "codex", "leading NAME=value words are skipped");
   assert.equal(launchBinary("fr-cursor-review --model x < {prompt}"), "fr-cursor-review");
 });
 

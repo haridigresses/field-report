@@ -2,25 +2,25 @@
   "schemaVersion": 2,
   "models": {
     "gpt-6-astra": {
-      "launch": "cd {repo} && codex exec -m {model} -s read-only --ignore-user-config --color never -o {output} -C {repo} - < {prompt}"
+      "launch": "cd {repo} && FIELD_REPORT_REVIEW=1 codex exec -m {model} -s read-only --ignore-user-config --color never -o {output} -C {repo} - < {prompt}"
     },
     "gpt-5.6-sol": {
-      "launch": "cd {repo} && codex exec -m {model} -s read-only --ignore-user-config --color never -o {output} -C {repo} - < {prompt}"
+      "launch": "cd {repo} && FIELD_REPORT_REVIEW=1 codex exec -m {model} -s read-only --ignore-user-config --color never -o {output} -C {repo} - < {prompt}"
     },
     "grok-4.6": {
-      "launch": "cd {repo} && fr-cursor-review --model cursor-grok-4.6-high --print --output-format text --sandbox disabled --trust < {prompt} > {output}"
+      "launch": "cd {repo} && FIELD_REPORT_REVIEW=1 fr-cursor-review --model cursor-grok-4.6-high --print --output-format text --sandbox disabled --trust < {prompt} > {output}"
     },
     "claude-opus-5-5": {
-      "launch": "cd {repo} && claude --print --permission-mode dontAsk --allowedTools \"Read,Grep,Glob,Bash({diff})\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model {model} < {prompt} > {output}"
+      "launch": "cd {repo} && FIELD_REPORT_REVIEW=1 claude --print --permission-mode dontAsk --allowedTools \"Read,Grep,Glob,Bash({diff})\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model {model} < {prompt} > {output}"
     },
     "claude-fable-5-1": {
-      "launch": "cd {repo} && claude --print --permission-mode dontAsk --allowedTools \"Read,Grep,Glob,Bash({diff})\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model {model} < {prompt} > {output}"
+      "launch": "cd {repo} && FIELD_REPORT_REVIEW=1 claude --print --permission-mode dontAsk --allowedTools \"Read,Grep,Glob,Bash({diff})\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model {model} < {prompt} > {output}"
     },
     "claude-fable-5": {
-      "launch": "cd {repo} && claude --print --permission-mode dontAsk --allowedTools \"Read,Grep,Glob,Bash({diff})\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model {model} < {prompt} > {output}"
+      "launch": "cd {repo} && FIELD_REPORT_REVIEW=1 claude --print --permission-mode dontAsk --allowedTools \"Read,Grep,Glob,Bash({diff})\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model {model} < {prompt} > {output}"
     },
     "gemini-4-neon": {
-      "launch": "cd {repo} && agy --disable-slash-commands --add-dir \"$(dirname {prompt})\" --model gemini-4-neon-high --settings '{\"permissions\": {\"allow\": [\"command({diff})\", \"command(cat *)\", \"command(head *)\", \"command(tail *)\", \"command(wc *)\", \"command(grep *)\", \"command(ls*)\"], \"deny\": [\"write_file(*)\", \"edit_file(*)\", \"mcp(*)\"]}}' -p \"Read the review brief at {prompt} in full and follow it. Reply only as the brief instructs.\" > {output}"
+      "launch": "cd {repo} && FIELD_REPORT_REVIEW=1 agy --disable-slash-commands --add-dir \"$(dirname {prompt})\" --model gemini-4-neon-high --settings '{\"permissions\": {\"allow\": [\"command({diff})\", \"command(cat *)\", \"command(head *)\", \"command(tail *)\", \"command(wc *)\", \"command(grep *)\", \"command(ls*)\"], \"deny\": [\"write_file(*)\", \"edit_file(*)\", \"mcp(*)\"]}}' -p \"Read the review brief at {prompt} in full and follow it. Reply only as the brief instructs.\" > {output}"
     }
   },
   "seats": {

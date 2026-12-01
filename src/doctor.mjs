@@ -20,10 +20,11 @@ export function defaultProbe() {
 }
 
 // The program a launch template runs: the first word of its first command
-// that is not cd, test or command.
+// that is not cd, test or command, after any leading NAME=value.
 export function launchBinary(template) {
   for (const segment of template.split(/&&|\|\||;|\|/)) {
     const words = segment.trim().split(/\s+/).filter((word) => word !== "command");
+    while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0] || "")) words.shift();
     if (words[0] && !["cd", "test", "["].includes(words[0])) return words[0];
   }
   return null;
@@ -63,8 +64,9 @@ export async function doctor({ runtimeRoot, stateRoot, home, env = process.env, 
     const file = path.join(home, host.hookFile);
     let root = null;
     try { root = JSON.parse(await probe.read(file) || "null"); } catch {}
-    if (hasOurEntry(root, host)) add("ok", `${host.id} hook`, `SessionStart entry in ${file}`);
-    else add("fail", `${host.id} hook`, `no SessionStart entry in ${file}; run node scripts/install.mjs`);
+    const missing = Object.keys(host.events).filter((hook) => !hasOurEntry(root, host, hook)).map((hook) => host.events[hook]);
+    if (!missing.length) add("ok", `${host.id} hook`, `${Object.values(host.events).join(" and ")} entries in ${file}`);
+    else add("fail", `${host.id} hook`, `no ${missing.join(" or ")} entry in ${file}; run node scripts/install.mjs`);
   }
 
   if (await probe.exists(stateRoot)) add("ok", "state", stateRoot);
