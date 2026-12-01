@@ -92,7 +92,7 @@ test("CRR briefs the staged tree, records against it, and never touches the MRR 
   assert.match(prompt, /You don't need to run git/);
   assert.match(prompt, /```diff\ndiff --git a\/README\.md b\/README\.md\n[\s\S]*-feature\n\+staged\n```/, "the staged change, HEAD..tree, is in the brief");
   assert.doesNotMatch(prompt, /git diff --no-ext-diff/);
-  assert.match(prompt, /ask whether it should exist before asking whether it is built correctly/);
+  assert.match(prompt, /Judge the change against the repository's spec \(its README and any spec documents it names\)\. For each piece, ask whether it should exist/);
   const file = path.join(ctx.root, "crr.json");
   await writeFile(file, `Reviewed the staged tree.\n\n${JSON.stringify(envelope("NO_GO", { findings: ["Gap the author should fix"] }))}\n`);
   assert.match(await fr(["crr", "--record", file], ctx.repo, ctx.state), /Recorded crr NO_GO by unspecified/, "CRR records without a model");
