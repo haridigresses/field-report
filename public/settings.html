@@ -25,11 +25,11 @@
       <p id="status" role="status"></p>
       <p><button class="primary save">Save models</button></p>
       <h2>Models</h2>
-      <p class="quiet">Each model has the shell command that launches it as a read-only reviewer. Field Report prints the command with these filled in; your agent runs it. Adding a model or a CLI is just another row.</p>
+      <p class="quiet">Each model has the shell command that launches it. Review seats run read-only; first-use writes only inside a temporary sandbox. Field Report prints the command with these filled in, and the agent runs it. Adding a model or a CLI is just another row.</p>
       <dl class="launchers" id="placeholders"></dl>
       <div id="models"></div>
       <h2>Seats</h2>
-      <p class="quiet">Each seat accepts only the models listed for it. The first is the default; the others are fallbacks if the default can't start. Different models across seats give different perspectives, but one model may fill every seat. CRR accepts any model.</p>
+      <p class="quiet">Each seat accepts only the models listed for it. The first is the default; the others are fallbacks if the default can't start. Different models across seats give different perspectives, but one model may fill every seat. The seats marked to run on every MRR make up the panel that decides READY. CRR accepts any model.</p>
       <div id="seats"></div>
       <p><button class="primary save">Save models</button></p>
     </section>

@@ -85,9 +85,11 @@ export function assertSeatOpen(entries, role, head) {
   throw new Error(`${role} already reviewed this head (${done.verdict}); fix on a new head to rerun it${accept}`);
 }
 
-export function evaluateMrr({ target, entries, ancestors }) {
+// The gate judges the config's default panel; a seat left out of a subset
+// run shows as missing.
+export function evaluateMrr({ target, entries, ancestors, roles }) {
   const ledger = findingLedger(entries);
-  const seats = Object.fromEntries(REVIEW_ROLES.map((role) => [role, seatStatus(entries, role, { target, ancestors, ledger })]));
+  const seats = Object.fromEntries(roles.map((role) => [role, seatStatus(entries, role, { target, ancestors, ledger })]));
   const reasons = [];
   const notes = [];
   for (const seat of Object.values(seats)) {

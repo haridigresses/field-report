@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 import { access, constants, readFile, readlink } from "node:fs/promises";
 import path from "node:path";
 import { detectInstalledHosts, hasOurEntry, HOSTS, SKILL_NAMES } from "./hosts.mjs";
-import { REVIEW_ROLES } from "./seats.mjs";
 
 // fr doctor only reads. It checks the tools, the install (fr, skills, hooks),
 // the state folder, the config, and each launch command's program.
@@ -88,8 +87,8 @@ export async function doctor({ runtimeRoot, stateRoot, home, env = process.env, 
       if (!missing.length) { runnable.add(model.id); add("ok", `launch ${model.id}`, `${binary} found`); }
       else add("warn", `launch ${model.id}`, `${missing.join(" and ")} not on PATH; trim the config to the CLIs you have (fr ui, or ${configFileHint})`);
     }
-    for (const role of REVIEW_ROLES) {
-      if (!config.seats[role].some((id) => runnable.has(id))) add("fail", `seat ${role}`, `no model in this seat can run (${config.seats[role].join(", ")}); add one whose CLI you have (fr ui, or ${configFileHint})`);
+    for (const [role, ids] of [...Object.entries(config.seats), ["purpose", config.purpose]]) {
+      if (!ids.some((id) => runnable.has(id))) add("fail", `seat ${role}`, `no model in this seat can run (${ids.join(", ")}); add one whose CLI you have (fr ui, or ${configFileHint})`);
     }
   }
 

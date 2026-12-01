@@ -5,15 +5,19 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Field Report knows no model names. The user's config lists each model with
-// the shell command that launches it, and which models may fill each MRR seat
-// (the first is the default). Adding a model or a CLI is a config edit.
+// the shell command that launches it, which models may fill each MRR seat (the
+// first is the default), which seats an MRR runs by default (the panel), and
+// which models may write the purpose statement. Adding a model or a CLI is a
+// config edit.
 
-export const REVIEW_ROLES = ["correctness", "design", "intent"];
-// What each seat checks; shown on the settings page.
+export const REVIEW_ROLES = ["correctness", "design", "intent", "first-use"];
+// What each seat checks, and what the purpose model does; shown on the settings page.
 export const SEAT_PURPOSES = {
   correctness: "Bugs, security, data integrity, error paths, and whether the tests cover them.",
-  design: "How it is built: whether each piece is needed, whether it is the simplest mechanism, and whether it respects boundaries.",
-  intent: "What it does: whether it matches the commits, notes and your decisions, and nothing more."
+  design: "Whether each piece serves the developer's purpose for the branch, and is the simplest way to do it.",
+  intent: "Whether the change does what the developer asked in their own captured messages, and only that.",
+  "first-use": "Uses the project at HEAD for its purpose in a sandbox, and reports where a new user would get stuck.",
+  purpose: "Writes the branch's purpose statement from the developer's captured messages, for the design seat. It reviews nothing."
 };
 // Launch templates may use these. Paths arrive shell-quoted; {diff} is the
 // exact read-only inspection command for the brief's target.
@@ -22,7 +26,8 @@ export const PLACEHOLDERS = {
   output: "where the reviewer's output should go (fr ... --record reads it)",
   repo: "the checkout under review",
   model: "the model id",
-  diff: "the exact git diff command for the target (base..head, or HEAD..staged tree for CRR)"
+  diff: "the exact git diff command for the target (base..head, or HEAD..staged tree for CRR)",
+  sandbox: "first-use only: a temporary folder holding a fresh clone of HEAD in its repo folder; the reviewer may write anywhere inside it"
 };
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 
@@ -49,10 +54,18 @@ function onlyKeys(value, allowed, label) {
   if (extra) fail(`${label} has unknown key ${JSON.stringify(extra)}; allowed keys are ${allowed.join(", ")}`);
 }
 
+function modelList(list, label, models) {
+  if (!Array.isArray(list) || !list.length) fail(`${label} must list at least one model id`);
+  const missing = list.find((id) => !models[id]);
+  if (missing != null) fail(`${label} lists ${JSON.stringify(missing)}, which is not in models`);
+  if (new Set(list).size !== list.length) fail(`${label} lists a model twice`);
+  return [...list];
+}
+
 export function parseConfig(raw) {
   object(raw, "the config");
   if (raw.schemaVersion !== 2) fail("schemaVersion must be 2");
-  onlyKeys(raw, ["schemaVersion", "models", "seats"], "the config");
+  onlyKeys(raw, ["schemaVersion", "models", "seats", "panel", "purpose"], "the config");
   const models = {};
   for (const [id, entry] of Object.entries(object(raw.models, "models"))) {
     if (!MODEL_ID.test(id)) fail(`model id ${JSON.stringify(id)} must be one token of letters, numbers, dots, colons, underscores and hyphens`);
@@ -67,15 +80,15 @@ export function parseConfig(raw) {
   const unknownSeat = Object.keys(rawSeats).find((role) => !REVIEW_ROLES.includes(role));
   if (unknownSeat) fail(`seats has unknown seat ${unknownSeat}; seats are ${REVIEW_ROLES.join(", ")}`);
   const seats = {};
-  for (const role of REVIEW_ROLES) {
-    const list = rawSeats[role];
-    if (!Array.isArray(list) || !list.length) fail(`seats.${role} must list at least one model id`);
-    const missing = list.find((id) => !models[id]);
-    if (missing != null) fail(`seats.${role} lists ${JSON.stringify(missing)}, which is not in models`);
-    if (new Set(list).size !== list.length) fail(`seats.${role} lists a model twice`);
-    seats[role] = [...list];
+  for (const role of REVIEW_ROLES) if (rawSeats[role] != null) seats[role] = modelList(rawSeats[role], `seats.${role}`, models);
+  if (!Array.isArray(raw.panel) || !raw.panel.length) fail(`panel must list the seats an MRR runs by default (${REVIEW_ROLES.join(", ")})`);
+  for (const role of raw.panel) {
+    if (!REVIEW_ROLES.includes(role)) fail(`panel has unknown seat ${role}; seats are ${REVIEW_ROLES.join(", ")}`);
+    if (!seats[role]) fail(`panel runs ${role}, but seats.${role} lists no models`);
   }
-  return { models, seats };
+  if (new Set(raw.panel).size !== raw.panel.length) fail("panel lists a seat twice");
+  const purpose = modelList(raw.purpose, "purpose", models);
+  return { models, seats, panel: [...raw.panel], purpose };
 }
 
 // Tests can inject a parsed config; the CLI reads the file once per process.
@@ -100,11 +113,13 @@ export function configSource() { loadConfig(); return active.source; }
 
 const shellQuote = (value) => `'${String(value).replaceAll("'", "'\"'\"'")}'`;
 
-// The model's launch command with its placeholders filled in.
+// The model's launch command with its placeholders filled in. A command that
+// writes inside {sandbox} is never printed without one.
 export function launchCommand(modelId, values) {
   const entry = loadConfig().models[modelId];
   if (!entry) return null;
-  return entry.launch.replace(/\{([a-z]+)\}/g, (_, name) => (["prompt", "output", "repo"].includes(name) ? shellQuote(values[name]) : name === "model" ? modelId : values[name]));
+  if (entry.launch.includes("{sandbox}") && !values.sandbox) throw new Error(`${modelId} launches in a {sandbox}, which only a first-use brief has; pick another model`);
+  return entry.launch.replace(/\{([a-z]+)\}/g, (_, name) => (["prompt", "output", "repo", "sandbox"].includes(name) ? shellQuote(values[name]) : name === "model" ? modelId : values[name]));
 }
 
 // For the settings page: the file as written (or the shipped example when

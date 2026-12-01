@@ -14,9 +14,12 @@ const modelsEl = document.querySelector("#models");
 const placeholdersEl = document.querySelector("#placeholders");
 let roles = [];
 let purposes = {};
-// Rows keep insertion order; seats hold model ids.
+// Rows keep insertion order; seats hold model ids, and purpose is listed like
+// a seat. panel is the seats an MRR runs by default.
 let models = [];
 let seats = {};
+let panel = new Set();
+const lists = () => [...roles, "purpose"];
 
 const escape = (value = "") => String(value).replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 
@@ -28,6 +31,8 @@ function load(data) {
   const raw = data.raw || {};
   models = Object.entries(raw.models && typeof raw.models === "object" ? raw.models : {}).map(([id, entry]) => ({ id, saved: id, launch: entry?.launch || "" }));
   seats = Object.fromEntries(roles.map((role) => [role, Array.isArray(raw.seats?.[role]) ? raw.seats[role].map(String) : []]));
+  seats.purpose = Array.isArray(raw.purpose) ? raw.purpose.map(String) : [];
+  panel = new Set(Array.isArray(raw.panel) ? raw.panel : []);
   if (data.placeholders) placeholdersEl.innerHTML = Object.entries(data.placeholders).map(([name, text]) => `<div><dt><code>{${escape(name)}}</code></dt><dd>${escape(text)}</dd></div>`).join("");
   sourceEl.textContent = data.exists ? `Editing ${data.path}` : `No config at ${data.path} yet. These are the shipped defaults; Save creates the file.`;
   render();
@@ -52,9 +57,10 @@ function renderModels() {
 }
 
 function renderSeats() {
-  seatsEl.innerHTML = roles.map((role) => `
+  seatsEl.innerHTML = lists().map((role) => `
     <h3>${escape(role)}</h3>
     <p class="quiet">${escape(purposes[role] || "")}</p>
+    ${roles.includes(role) ? `<label><input type="checkbox" data-panel="${escape(role)}" ${panel.has(role) ? "checked" : ""}> Runs on every MRR</label>` : ""}
     <table>
       <tbody>${seats[role].map((id, index) => `
         <tr data-role="${escape(role)}" data-index="${index}">
@@ -83,7 +89,7 @@ modelsEl.addEventListener("change", (event) => {
   if (!row || event.target.dataset.field !== "id") return;
   const model = models[Number(row.dataset.index)];
   const now = model.id.trim();
-  if (model.saved && model.saved !== now) for (const role of roles) seats[role] = seats[role].map((id) => (id === model.saved ? now : id));
+  if (model.saved && model.saved !== now) for (const role of lists()) seats[role] = seats[role].map((id) => (id === model.saved ? now : id));
   model.saved = now;
   renderSeats();
 });
@@ -95,6 +101,7 @@ modelsEl.addEventListener("click", (event) => {
 });
 
 seatsEl.addEventListener("change", (event) => {
+  if (event.target.dataset.panel) return event.target.checked ? panel.add(event.target.dataset.panel) : panel.delete(event.target.dataset.panel);
   const row = event.target.closest("tr[data-role]");
   if (row && event.target.dataset.field === "seat") seats[row.dataset.role][Number(row.dataset.index)] = event.target.value;
 });
@@ -123,7 +130,10 @@ function draft() {
   return {
     schemaVersion: 2,
     models: Object.fromEntries(models.map((model) => [model.id.trim(), { launch: model.launch.trim() }])),
-    seats: Object.fromEntries(roles.map((role) => [role, seats[role].map((id) => id.trim())]))
+    // A seat with no models is left out; the panel's seats must list some.
+    seats: Object.fromEntries(roles.filter((role) => seats[role].length).map((role) => [role, seats[role].map((id) => id.trim())])),
+    panel: roles.filter((role) => panel.has(role)),
+    purpose: seats.purpose.map((id) => id.trim())
   };
 }
 

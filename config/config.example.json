@@ -21,6 +21,12 @@
     },
     "gemini-4-neon": {
       "launch": "cd {repo} && FIELD_REPORT_REVIEW=1 agy --disable-slash-commands --add-dir \"$(dirname {prompt})\" --model gemini-4-neon-high --settings '{\"permissions\": {\"allow\": [\"command({diff})\", \"command(cat *)\", \"command(head *)\", \"command(tail *)\", \"command(wc *)\", \"command(grep *)\", \"command(ls*)\"], \"deny\": [\"write_file(*)\", \"edit_file(*)\", \"mcp(*)\"]}}' -p \"Read the review brief at {prompt} in full and follow it. Reply only as the brief instructs.\" > {output}"
+    },
+    "gpt-6-astra-sandbox": {
+      "launch": "cd {sandbox} && FIELD_REPORT_REVIEW=1 codex exec -m gpt-6-astra -s workspace-write -c sandbox_workspace_write.network_access=true -c sandbox_workspace_write.exclude_slash_tmp=true -c sandbox_workspace_write.exclude_tmpdir_env_var=true --ignore-user-config --skip-git-repo-check --color never -o {output} -C {sandbox} - < {prompt}"
+    },
+    "claude-opus-5-5-sandbox": {
+      "launch": "cd {sandbox} && FIELD_REPORT_REVIEW=1 claude --print --permission-mode acceptEdits --allowedTools \"Bash,Read,Grep,Glob\" --setting-sources \"\" --settings '{\"sandbox\":{\"enabled\":true,\"autoAllowBashIfSandboxed\":true,\"allowUnsandboxedCommands\":false,\"failIfUnavailable\":true,\"network\":{\"allowedDomains\":[\"*\"]}}}' --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model claude-opus-5-5 < {prompt} > {output}"
     }
   },
   "seats": {
@@ -35,6 +41,19 @@
       "claude-opus-5-5",
       "claude-fable-5-1",
       "claude-fable-5"
+    ],
+    "first-use": [
+      "claude-opus-5-5-sandbox",
+      "gpt-6-astra-sandbox"
     ]
-  }
+  },
+  "panel": [
+    "correctness",
+    "design",
+    "first-use"
+  ],
+  "purpose": [
+    "claude-fable-5",
+    "claude-opus-5-5"
+  ]
 }

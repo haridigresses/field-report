@@ -7,7 +7,7 @@ function tryParse(text) {
   catch { return undefined; }
 }
 
-const isEnvelope = (value) => isObject(value) && Object.hasOwn(value, "verdict");
+
 
 // Every balanced {...} span, skipping braces inside JSON strings.
 function* braceSpans(text) {
@@ -27,8 +27,10 @@ function* braceSpans(text) {
 }
 
 // The reviewer's JSON object in whatever it printed: the whole text, else a
-// fenced block (last first), else the last balanced object with a verdict.
-function parseObject(text) {
+// fenced block (last first), else the last balanced object with the key
+// (verdict for a review, statement for a purpose statement).
+function parseObject(text, key) {
+  const isEnvelope = (value) => isObject(value) && Object.hasOwn(value, key);
   const trimmed = String(text ?? "").trim();
   const whole = tryParse(trimmed);
   if (isObject(whole)) return whole;
@@ -56,9 +58,18 @@ function stringList(value, field) {
 }
 
 export function parseEnvelope(text) {
-  const value = parseObject(text);
+  const value = parseObject(text, "verdict");
   if (!value) throw new Error("Review file must contain a JSON object with verdict, findings, unresolved, questions, summary, scores and simplerPath");
   return value;
+}
+
+// The purpose model's statement: a string, or null when it is unchanged.
+export function parsePurpose(text, brief) {
+  const value = parseObject(text, "statement");
+  if (!value) throw new Error("Purpose output must contain a JSON object with briefId and statement");
+  if (value.briefId != null && value.briefId !== brief.id) throw new Error(`Purpose briefId ${JSON.stringify(value.briefId)} conflicts with brief ${brief.id}`);
+  if (value.statement !== null && !(typeof value.statement === "string" && value.statement.trim())) throw new Error("Purpose statement must be text, or null when it is unchanged");
+  return value.statement === null ? null : value.statement.trim();
 }
 
 // Identity echoed by the reviewer must match the brief it answers.

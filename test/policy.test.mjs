@@ -1,7 +1,7 @@
 import "./seats-config.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, NO_GITHUB_CHECKS_REASON, openReasons, readyLabel, REVIEW_ROLES, validateReview } from "../src/policy.mjs";
+import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, NO_GITHUB_CHECKS_REASON, openReasons, readyLabel, validateReview } from "../src/policy.mjs";
 
 const head = "a".repeat(40), baseHead = "b".repeat(40), tree = "c".repeat(40), older = "d".repeat(40);
 const target = { head, baseHead };
@@ -19,7 +19,9 @@ function envelope(extras = {}) {
 }
 
 const review = (role, extras = {}) => validateReview(envelope(extras), brief(role, extras.brief));
-const panel = (extras = {}) => REVIEW_ROLES.map((role) => review(role, extras[role] || {}));
+// A three-seat panel, as the config would set it.
+const ROLES = ["correctness", "design", "intent"];
+const panel = (extras = {}) => ROLES.map((role) => review(role, extras[role] || {}));
 const accept = (findingId) => ({ type: "accept", findingId, reason: "Unlikely and fails safe", actor: "user" });
 
 test("a review keeps only known fields, takes identity from its brief, and needs a model", () => {
@@ -45,11 +47,11 @@ test("a verdict must match its findings; questions are kept", () => {
 
 test("MRR is READY only with a deciding review from every seat; CRR findings never enter the ledger", () => {
   const crr = review("crr", { verdict: "NO_GO", findings: ["Owner-facing gap"], model: "m" });
-  const missing = evaluateMrr({ target, entries: [crr, review("correctness")] });
+  const missing = evaluateMrr({ roles: ROLES, target, entries: [crr, review("correctness")] });
   assert.equal(missing.ready, false);
   assert.match(missing.reasons.join(" "), /missing design review.*missing intent review/);
   assert.deepEqual(findingLedger([crr]), []);
-  const ready = evaluateMrr({ target, entries: [crr, ...panel()] });
+  const ready = evaluateMrr({ roles: ROLES, target, entries: [crr, ...panel()] });
   assert.equal(ready.ready, true);
   assert.equal(readyLabel(ready), "READY on this HEAD");
 });
@@ -57,27 +59,27 @@ test("MRR is READY only with a deciding review from every seat; CRR findings nev
 test("a seat's review of an earlier head carries forward, bounded by the ancestors map", () => {
   const entries = panel({ design: { brief: { head: older } } });
   const ancestors = new Map([[head, 0], [older, 2]]);
-  const carried = evaluateMrr({ target, entries, ancestors });
+  const carried = evaluateMrr({ roles: ROLES, target, entries, ancestors });
   assert.equal(carried.ready, true);
   assert.match(readyLabel(carried), /READY \(carried; not reviewed on this HEAD by: design; rerun them before opening a pull request\)/);
   assert.match(carried.notes.join(" "), /dddddddddddd\.\.aaaaaaaaaaaa not reviewed by this seat/);
   // A head outside base..HEAD (a reused branch name) does not count.
-  assert.match(evaluateMrr({ target, entries, ancestors: new Map([[head, 0]]) }).reasons.join(" "), /missing design review/);
+  assert.match(evaluateMrr({ roles: ROLES, target, entries, ancestors: new Map([[head, 0]]) }).reasons.join(" "), /missing design review/);
 });
 
 test("the reviewed commit nearest HEAD decides a seat, whatever order reviews were recorded in", () => {
   const ancestors = new Map([[head, 0], [older, 1]]);
   const entries = [review("design"), review("design", { brief: { head: older }, verdict: "NO_GO", findings: ["Old defect"] }), review("correctness"), review("intent")];
-  assert.equal(evaluateMrr({ target, entries, ancestors }).ready, true);
+  assert.equal(evaluateMrr({ roles: ROLES, target, entries, ancestors }).ready, true);
 });
 
 test("a NO_GO blocks until the seat reviews a newer head or the user accepts the finding", () => {
   const entries = panel({ intent: { verdict: "NO_GO", findings: ["Edge case"] } });
-  const blocked = evaluateMrr({ target, entries });
+  const blocked = evaluateMrr({ roles: ROLES, target, entries });
   assert.match(blocked.reasons.join(" "), /intent NO_GO on this head.*F1: Edge case/);
   assert.throws(() => assertSeatOpen(entries, "intent", head), /already reviewed this head \(NO_GO\).*fr accept/);
   assert.doesNotThrow(() => assertSeatOpen(entries, "intent", older));
-  const accepted = evaluateMrr({ target, entries: [...entries, accept("F1")] });
+  const accepted = evaluateMrr({ roles: ROLES, target, entries: [...entries, accept("F1")] });
   assert.equal(accepted.ready, true);
   assert.match(accepted.notes.join(" "), /intent F1 accepted by user: Unlikely and fails safe/);
 });
@@ -88,7 +90,7 @@ test("finding IDs number MRR findings and unresolved items across the branch", (
 });
 
 test("READY lists reviewers' open questions for the user", () => {
-  const gate = evaluateMrr({ target, entries: panel({ design: { questions: ["Should removal delete history?"] } }) });
+  const gate = evaluateMrr({ roles: ROLES, target, entries: panel({ design: { questions: ["Should removal delete history?"] } }) });
   assert.equal(gate.ready, true);
   assert.match(gate.notes.join(" "), /design asks the user: Should removal delete history\?/);
 });

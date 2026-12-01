@@ -16,7 +16,9 @@ const runtimeRoot = path.resolve(".");
 const config = parseConfig({
   schemaVersion: 2,
   models: { "cursor-x": { launch: "cd {repo} && fr-cursor-review --model x < {prompt}" }, "gpt-x": { launch: "cd {repo} && codex exec -m {model} < {prompt}" }, "claude-x": { launch: "cd {repo} && command claude --print < {prompt}" }, "spare-x": { launch: "devin -p" } },
-  seats: { correctness: ["gpt-x"], design: ["gpt-x"], intent: ["claude-x"] }
+  seats: { correctness: ["gpt-x"], design: ["gpt-x"], intent: ["claude-x"] },
+  panel: ["correctness", "design", "intent"],
+  purpose: ["gpt-x"]
 });
 
 // A temp HOME after install, with fake host CLIs on PATH.
