@@ -12,7 +12,7 @@ The agent can work in Claude Code, Codex, Cursor, Antigravity or Devin. Any CLI 
 |---|---|---|---|
 | **CRR**, commit-ready review | Before a commit worth keeping | One or two fresh reviewers, any model | Yes, against the staged tree |
 | **MRR**, merge-ready review | Before the PR is marked ready, and again when the developer asks for a final review | Three seats, each filled by a model the developer chooses | Yes, against the commit |
-| **TRR**, tabula rasa review | When the developer asks; the agent may suggest it on a large branch | Every configured model, fully cold: "should this exist, and is it the simplest shape?" | No; it's advice for the developer |
+| **TRR**, tabula rasa review | When the developer asks; the agent may suggest it on a large branch | Each panel seat's default model, fully cold: "should this exist, and is it the simplest shape?" | No; it's advice for the developer |
 
 MRR's three seats each ask a different question:
 

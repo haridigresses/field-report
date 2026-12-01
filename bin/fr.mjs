@@ -24,7 +24,7 @@ fr crr [--model <id>]                         brief a review of the staged tree
 fr crr --record <file> [--brief <id>] [--model <id>]
 fr mrr [--seats <seat,...>] [--model <id>]
 fr mrr --record <file> [--brief <id>] [--model <id>]
-fr trr                                        a cold, unrecorded TRR brief and a launch command per configured model
+fr trr                                        a cold, unrecorded TRR brief and a launch command per seat's default model
 fr status                                     CRR and MRR for this branch
 fr gate open                                  READY, CARRIED or BLOCKED for MRR
 fr gate bots                                  MRR plus the PR's checks and review threads
@@ -336,11 +336,11 @@ async function trr() {
   const files = await store.writePrompt(`trr-${id}`, `${prompt}\n`);
   const lines = [`TRR of ${target.branch} at ${short(target.head)} against origin/${project.baseBranch} (${short(target.baseHead)}), not recorded`, `  prompt: ${files.prompt}`,
     ...(embedded ? [] : [`  diff: too large to embed (${Math.round(Buffer.byteLength(fullDiff) / 1024)} KB); the prompt gives the git diff command instead`])];
-  // Every configured model that runs read-only; first-use models need a sandbox.
-  const models = Object.values(loadConfig().models).filter((model) => !model.launch.includes("{sandbox}"));
-  for (const model of models) {
-    const output = files.output.replace(/\.out$/, `-${model.id}.out`);
-    lines.push(`${model.id}:`, `  output: ${output}`, `  launch: ${launchCommand(model.id, { prompt: files.prompt, output, repo: target.repoRoot, diff: inspectCommand(target) })}`);
+  // One reviewer per panel seat: each seat's default model.
+  const config = loadConfig();
+  for (const model of [...new Set(REVIEW_ROLES.map((role) => config.seats[role][0]))]) {
+    const output = files.output.replace(/\.out$/, `-${model}.out`);
+    lines.push(`${model}:`, `  output: ${output}`, `  launch: ${launchCommand(model, { prompt: files.prompt, output, repo: target.repoRoot, diff: inspectCommand(target) })}`);
   }
   lines.push("Run each launch command and present each writeup, with its stay-or-rebuild call, under its own heading. Nothing is recorded.");
   return lines;
