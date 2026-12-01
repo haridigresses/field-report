@@ -247,8 +247,32 @@ test("a seat rerun after a fix verifies that seat's own open findings", async ()
   await commit(ctx.repo, "fix.txt", "fix\n", "Fix the bug");
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /correctness NO_GO at \w+; rerun this seat after the fix: F1: Real bug/);
   const rerun = briefIds(await fr(["mrr", "--seats", "correctness"], ctx.repo, ctx.state));
-  assert.match(await readFile(path.join(ctx.state, "briefs", `${rerun.correctness}.md`), "utf8"), /open findings from an earlier head[\s\S]*- F1: Real bug/);
+  const prompt = await readFile(path.join(ctx.state, "briefs", `${rerun.correctness}.md`), "utf8");
+  assert.match(prompt, /open findings from an earlier head\. Account for every one by its ID[\s\S]*- F1: Real bug/);
+  assert.match(prompt, /resolved and stillPresent as arrays of the earlier findings' IDs/);
+  assert.match(await frFails(["mrr", "--record", await writeOut(ctx, envelope()), "--brief", rerun.correctness], ctx.repo, ctx.state), /missing F1/, "a GO can't silently drop F1");
+  assert.match(await recordMrr(ctx, rerun.correctness, envelope("NO_GO", { stillPresent: ["F1"] })), /Still present: F1\./);
+  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /correctness NO_GO on this head.*F1: Real bug/);
 });
+
+test("a brief written before another review of its seat was recorded can't drop that review's findings", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  const early = briefIds(await fr(["mrr", "--seats", "correctness"], ctx.repo, ctx.state)).correctness;
+  await commit(ctx.repo, "more.txt", "more\n", "More");
+  const late = briefIds(await fr(["mrr", "--seats", "correctness"], ctx.repo, ctx.state)).correctness;
+  await recordMrr(ctx, early, envelope("NO_GO", { findings: ["Real bug"] }));
+  assert.match(await frFails(["mrr", "--record", await writeOut(ctx, envelope()), "--brief", late], ctx.repo, ctx.state), new RegExp(`Brief ${late} predates correctness's open finding F1; brief the seat again`));
+  const again = briefIds(await fr(["mrr", "--seats", "correctness"], ctx.repo, ctx.state)).correctness;
+  assert.notEqual(again, late, "the new brief carries F1");
+  assert.match(await recordMrr(ctx, again, envelope("GO", { resolved: ["F1"] })), /Resolved: F1\./);
+});
+
+async function writeOut(ctx, value) {
+  const file = path.join(ctx.root, `out-${Math.random()}.json`);
+  await writeFile(file, JSON.stringify(value));
+  return file;
+}
 
 test("review state is keyed to the branch, and a reused branch name gets no carried reviews after a merge", async () => {
   const ctx = await fixture();

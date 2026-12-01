@@ -21,8 +21,19 @@ export function validateReview(input, brief) {
   const findings = strings(input.findings, "findings");
   const unresolved = strings(input.unresolved, "unresolved");
   const questions = strings(input.questions, "questions");
-  if (input.verdict === "NO_GO" && !(findings.length || unresolved.length)) throw new Error("NO_GO requires at least one finding or unresolved item");
-  if (input.verdict === "GO" && (findings.length || unresolved.length)) throw new Error("GO cannot carry findings or unresolved items");
+  // Every prior finding the brief delivered is accounted for, by ID, as
+  // resolved or still present, so a GO can't silently drop one.
+  const delivered = (brief.prior || []).map((finding) => finding.id);
+  const resolved = strings(input.resolved, "resolved");
+  const stillPresent = strings(input.stillPresent, "stillPresent");
+  const named = [...resolved, ...stillPresent];
+  const stray = named.find((id) => !delivered.includes(id));
+  if (stray) throw new Error(`Review accounts for ${stray}, which its brief didn't deliver${delivered.length ? ` (${delivered.join(", ")}); list bare IDs such as ${delivered[0]}` : ""}`);
+  if (new Set(named).size !== named.length) throw new Error("Review lists a prior finding as both resolved and still present, or twice");
+  const missed = delivered.filter((id) => !named.includes(id));
+  if (missed.length) throw new Error(`Review must account for every prior finding as resolved or stillPresent; missing ${missed.join(", ")}`);
+  if (input.verdict === "NO_GO" && !(findings.length || unresolved.length || stillPresent.length)) throw new Error("NO_GO requires at least one finding, unresolved item or still-present prior finding");
+  if (input.verdict === "GO" && (findings.length || unresolved.length || stillPresent.length)) throw new Error("GO cannot carry findings, unresolved items or still-present prior findings");
   if (!String(input.summary || "").trim()) throw new Error("Review requires a summary");
   for (const key of SCORE_KEYS) {
     const value = input.scores?.[key];
@@ -36,7 +47,7 @@ export function validateReview(input, brief) {
   return {
     type: "review", briefId: brief.id, kind: brief.kind, role: brief.role, model,
     head: brief.head, baseHead: brief.baseHead, ...(brief.tree ? { tree: brief.tree } : {}),
-    verdict: input.verdict, findings, unresolved, questions, summary: input.summary,
+    verdict: input.verdict, findings, unresolved, ...(delivered.length ? { resolved, stillPresent } : {}), questions, summary: input.summary,
     scores: Object.fromEntries(SCORE_KEYS.map((key) => [key, input.scores[key]])),
     simplerPath: input.simplerPath
   };
@@ -68,7 +79,8 @@ export function seatStatus(entries, role, { target, ancestors, ledger = findingL
   const open = [];
   const accepted = [];
   for (const review of onHead.filter((item) => item.verdict === "NO_GO")) {
-    for (const finding of ledger.filter((item) => item.briefId === review.briefId)) {
+    // A still-present prior finding keeps its ID.
+    for (const finding of ledger.filter((item) => item.briefId === review.briefId || review.stillPresent?.includes(item.id))) {
       if (acceptance.has(finding.id)) accepted.push({ ...finding, acceptance: acceptance.get(finding.id) });
       else open.push(finding);
     }

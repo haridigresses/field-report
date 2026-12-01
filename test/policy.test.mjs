@@ -152,3 +152,24 @@ test("bots gate blocks unresolved review threads from bots and humans", () => {
   assert.deepEqual(botsReasons({ ...base, pr: { ...pr, reviewThreads: [{ resolved: true, path: "a", line: 1, author: "x", body: "y" }] } }), []);
   assert.deepEqual(botsReasons({ ...base, pr }), ["review threads were not checked"]);
 });
+
+test("a review accounts for every prior finding by ID; a still-present one keeps its ID and blocks", () => {
+  const first = review("design", { brief: { head: older }, verdict: "NO_GO", findings: ["Overbuilt cache", "Extra flag"] });
+  const entries = [first, review("correctness"), review("intent")];
+  const prior = [{ id: "F1", text: "Overbuilt cache" }, { id: "F2", text: "Extra flag" }];
+  const rerun = (input) => validateReview({ ...envelope(input), ...input }, brief("design", { prior }));
+  assert.throws(() => rerun({ resolved: ["F1"] }), /account for every prior finding.*missing F2/);
+  assert.throws(() => rerun({ resolved: ["F1", "F2", "F3"] }), /accounts for F3, which its brief didn't deliver/);
+  assert.throws(() => rerun({ resolved: ["F1", "F2"], stillPresent: ["F2"] }), /both resolved and still present/);
+  assert.throws(() => rerun({ resolved: ["F1"], stillPresent: ["F2"] }), /GO cannot carry .*still-present/);
+  assert.throws(() => validateReview({ ...envelope(), resolved: ["F1"] }, brief("design")), /accounts for F1, which its brief didn't deliver/);
+  const resolved = rerun({ resolved: ["F1", "F2"] });
+  assert.deepEqual([resolved.resolved, resolved.stillPresent], [["F1", "F2"], []]);
+  const ancestors = new Map([[head, 0], [older, 1]]);
+  assert.equal(evaluateMrr({ target, entries: [...entries, resolved], ancestors }).ready, true);
+  const still = rerun({ verdict: "NO_GO", resolved: ["F2"], stillPresent: ["F1"] });
+  const blocked = evaluateMrr({ target, entries: [...entries, still], ancestors });
+  assert.match(blocked.reasons.join(" "), /design NO_GO on this head.*F1: Overbuilt cache/);
+  assert.doesNotMatch(blocked.reasons.join(" "), /F2/);
+  assert.equal(evaluateMrr({ target, entries: [...entries, still, accept("F1")], ancestors }).ready, true, "accepting the carried ID clears it");
+});

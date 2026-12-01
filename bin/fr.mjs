@@ -151,11 +151,11 @@ function earlierFindings(brief) {
   const list = (findings) => findings.map((finding) => `- ${finding.id}: ${finding.text}`).join("\n");
   return [
     ...(brief.accepted?.length ? [`This seat's findings from an earlier review that the developer accepted. They are accepted; don't re-raise them:\n${list(brief.accepted)}`] : []),
-    ...(brief.prior?.length ? [`This seat's open findings from an earlier head. Check whether the current target addresses each; any that remain are findings again:\n${list(brief.prior)}`] : [])
+    ...(brief.prior?.length ? [`This seat's open findings from an earlier head. Account for every one by its ID: list it in resolved if the current target fixes it, or in stillPresent if it doesn't. Don't repeat a still-present finding in findings; findings are for new problems. A GO can't leave one still present:\n${list(brief.prior)}`] : [])
   ];
 }
 
-const RETURN_REVIEW = (brief) => `Return only one JSON object, with no Markdown fences, containing: briefId="${brief.id}", verdict=GO|NO_GO, findings as a string array, unresolved as a string array, questions as a string array (each may be empty), summary, scores {mergeReadiness, structuralRisk, implementationQuality, evidenceConfidence, outcomeConfidence} with each an integer 0-100, and simplerPath: a simpler way to get the same result, or that none was found.`;
+const RETURN_REVIEW = (brief) => `Return only one JSON object, with no Markdown fences, containing: briefId="${brief.id}", verdict=GO|NO_GO, findings as a string array, unresolved as a string array, questions as a string array (each may be empty),${brief.prior?.length ? " resolved and stillPresent as arrays of the earlier findings' IDs," : ""} summary, scores {mergeReadiness, structuralRisk, implementationQuality, evidenceConfidence, outcomeConfidence} with each an integer 0-100, and simplerPath: a simpler way to get the same result, or that none was found.`;
 
 function reviewPrompt(project, brief, { inventory, diff, spec, captures }) {
   const target = brief.kind === "crr" ? `staged tree ${brief.tree} on top of ${brief.head}` : `head ${brief.head} against merge base ${brief.baseHead}`;
@@ -196,12 +196,15 @@ function firstUsePrompt(brief, sandbox) {
 }
 
 // Records a brief and writes its prompt. An unrecorded brief for the same
-// seat, target and model is reused with its prompt rewritten, so briefing
+// seat, target, model and earlier findings is reused with its prompt rewritten, so briefing
 // twice never leaves two open briefs to choose between.
+// Findings lists a brief carries; one that differs makes a new brief.
+const same = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
+
 async function brief(project, target, { role, model, fields = {}, prompt, sandboxed = false }) {
   const entries = await store.log(project.id, target.branch);
   const recorded = new Set(entries.filter((entry) => entry.type === "review").map((entry) => entry.briefId));
-  const open = entries.find((entry) => entry.type === "brief" && !recorded.has(entry.id) && entry.kind === target.kind && entry.role === role && entry.head === target.head && entry.baseHead === target.baseHead && entry.tree === target.tree && (entry.model ?? null) === (model ?? null));
+  const open = entries.find((entry) => entry.type === "brief" && !recorded.has(entry.id) && entry.kind === target.kind && entry.role === role && entry.head === target.head && entry.baseHead === target.baseHead && entry.tree === target.tree && (entry.model ?? null) === (model ?? null) && same(entry.prior, fields.prior) && same(entry.accepted, fields.accepted));
   const value = { type: "brief", id: open?.id || randomUUID().slice(0, 8), kind: target.kind, role, model, branch: target.branch, head: target.head, baseHead: target.baseHead, ...(target.tree ? { tree: target.tree } : {}), ...fields };
   // First-use works in a fresh clone, removed when its review is recorded. A
   // reused brief keeps its clone: a reviewer may be working in it.
@@ -317,6 +320,14 @@ async function record(kind, flags) {
   const listed = loadConfig().seats[found.role] || [];
   if (kind === "mrr" && !listed.includes(ran)) throw new Error(`${ran} is not a ${found.role} model (valid: ${listed.join(", ") || "none"}); a seat takes only its listed models`);
   const review = validateReview({ ...normalizeReview(parsed, found), model: ran }, found);
+  // A brief written before another review of this seat was recorded may not
+  // list that review's findings; recording it could drop them unaccounted.
+  if (kind === "mrr") {
+    const ancestors = await ancestorHeads(state.root, found.head, found.baseHead);
+    const delivered = new Set((found.prior || []).map((finding) => finding.id));
+    const unseen = seatStatus(entries, found.role, { target: found, ancestors }).open.filter((finding) => !delivered.has(finding.id));
+    if (unseen.length) throw new Error(`Brief ${found.id} predates ${found.role}'s open finding${unseen.length === 1 ? "" : "s"} ${unseen.map((finding) => finding.id).join(", ")}; brief the seat again with fr mrr --seats ${found.role}`);
+  }
   const entry = await store.append(project.id, state.branch, review, (current) => {
     if (current.some((item) => item.type === "review" && item.briefId === found.id)) throw new Error(`Brief ${found.id} is already recorded`);
     if (kind === "mrr") assertSeatOpen(current, found.role, found.head);
@@ -328,7 +339,7 @@ async function record(kind, flags) {
   const kept = found.prompt.replace(/\.md$/, ".out");
   if (await realpath(file) !== await realpath(kept).catch(() => null)) await copyFile(file, kept);
   if (found.sandbox) await rm(found.sandbox, { recursive: true, force: true });
-  return [`Recorded ${entry.role} ${entry.verdict} by ${entry.model || "unspecified"} for ${short(entry.tree || entry.head)}.${entry.findingIds.length ? ` Finding IDs: ${entry.findingIds.join(", ")}.` : ""}`];
+  return [`Recorded ${entry.role} ${entry.verdict} by ${entry.model || "unspecified"} for ${short(entry.tree || entry.head)}.${entry.findingIds.length ? ` Finding IDs: ${entry.findingIds.join(", ")}.` : ""}${entry.stillPresent?.length ? ` Still present: ${entry.stillPresent.join(", ")}.` : ""}${entry.resolved?.length ? ` Resolved: ${entry.resolved.join(", ")}.` : ""}`];
 }
 
 async function mrrGate(project, state) {
