@@ -73,6 +73,7 @@ test("the prompt-submit hook keeps the developer's words in a registered repo, a
   hook("claude", { cwd: elsewhere, prompt: "not a project" });
   hook("claude", { cwd: repo, prompt: "<task-notification>\n<task-id>b1</task-id>" });
   hook("claude", { cwd: repo, prompt: "brief text" }, { FIELD_REPORT_REVIEW: "1" });
+  hook("codex", { cwd: repo, prompt: "a subagent's task", agent_id: "agent-1", agent_type: "worker" });
   hook("claude", { cwd: repo, prompt: "<pasted_content id=\"a\">\nnotes\n</pasted_content id=\"a\">" });
   hook("claude", { cwd: repo, prompt: "<!-- reply 2 --> agreed" });
   hook("claude", { cwd: repo, prompt: "<requirements>keep it small</requirements>" });

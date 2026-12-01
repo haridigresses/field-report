@@ -521,7 +521,8 @@ async function promptSubmit(hostId) {
     if (!inReviewerRun()) {
       const payload = await readPayload();
       const message = typeof payload.prompt === "string" ? payload.prompt : "";
-      if (message.trim() && !isHostNotice(message.trimStart())) {
+      // A prompt sent to a subagent carries its agent_id; only the main session's are the developer's.
+      if (message.trim() && !isHostNotice(message.trimStart()) && payload.agent_id == null) {
         const projects = await store.projects();
         for (const dir of payloadDirs(payload, process.cwd())) {
           const match = await projectFor(projects, dir);
