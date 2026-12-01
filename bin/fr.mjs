@@ -100,18 +100,18 @@ async function context() {
 const RUBRIC = {
   crr: "CRR: is this commit competent, and are there gaps the author should fix before keeping it? Stay short.",
   correctness: "Correctness seat: bugs, security, data integrity, error paths, regressions, and whether the tests cover them.",
-  design: `Design seat: ask these questions of the diff, against the approved spec below.
+  design: `Design seat: ask these questions of the diff, against the spec (PR description) below.
 1. Is any of this overengineering, or variance in product assumptions the developer did not specify or request?
 2. Is this the simplest possible shape of implementation?
 3. If you came into this in a vacuum, what would you slash / simplify / streamline, where the juice is not worth the squeeze, or a product decision is unnecessary and adds cruft or layers of logic that are not justified?
 A piece the spec asks for is needed: judge how it is built, not whether it should exist. Do not invent product decisions.`,
-  intent: "Intent seat: compare the diff against the approved spec and the developer's own messages below. Does the change do what they ask, and only that? Look for requirements nobody stated, scope beyond the request, and behavior a user would not expect."
+  intent: "Intent seat: compare the diff against the spec (PR description) and the developer's own messages below. Does the change do what they ask, and only that? Look for requirements nobody stated, scope beyond the request, and behavior a user would not expect."
 };
 
 // Briefs carry the diff itself, so reviewers never need git. Past this size
 // the brief gives the git command instead.
 const MAX_EMBEDDED_DIFF = 300 * 1024;
-// Intent briefs carry the most recent captured messages up to this size.
+// Intent briefs carry captured messages up to this size.
 const CAPTURE_WINDOW = 200 * 1024;
 
 function fenced(text, language) {
@@ -120,15 +120,20 @@ function fenced(text, language) {
   return `${fence}${language}\n${text.replace(/\n?$/, "\n")}${fence}`;
 }
 
-function recentCaptures(captures) {
-  const kept = [];
+// The intent seat's messages: this branch's first, then other branches' by
+// recency, up to the window. The rest are counted as left out.
+function intentCaptures(captures, branch) {
+  const ours = captures.filter((entry) => entry.branch === branch);
+  const theirs = captures.filter((entry) => entry.branch !== branch);
+  const kept = new Set();
   let size = 0;
-  for (const entry of [...captures].reverse()) {
-    size += Buffer.byteLength(entry.message) + Buffer.byteLength(entry.replyTail || "");
-    if (kept.length && size > CAPTURE_WINDOW) break;
-    kept.unshift(entry);
+  for (const entry of [...ours].reverse().concat([...theirs].reverse())) {
+    const cost = Buffer.byteLength(entry.message) + Buffer.byteLength(entry.replyTail || "");
+    if (kept.size && size + cost > CAPTURE_WINDOW) break;
+    size += cost;
+    kept.add(entry);
   }
-  return kept;
+  return { ours: ours.filter((entry) => kept.has(entry)), theirs: theirs.filter((entry) => kept.has(entry)).reverse(), omitted: captures.length - kept.size };
 }
 
 // Each message with when and on which branch it was sent, and the end of the
@@ -142,9 +147,20 @@ function renderCaptures(captures) {
   ].join("\n")).join("\n\n");
 }
 
+// The intent brief's messages, this branch's first.
+function messageSections(brief, { ours, theirs, omitted }) {
+  if (!ours.length && !theirs.length) return ["No messages from the developer were captured for this repository. Say so in the summary."];
+  return [
+    "The developer's own messages, captured as they were sent from sessions in this repository. The end of the agent message each one answers is there so short replies make sense; it is not the developer's view.",
+    ours.length ? `Sent from branch ${brief.branch}, oldest first:\n\n${renderCaptures(ours)}` : `None were sent from branch ${brief.branch}.`,
+    ...(theirs.length ? [`Sent from other branches, most recent first; use the ones that bear on this branch:\n\n${renderCaptures(theirs)}`] : []),
+    ...(omitted ? [`${omitted} message${omitted === 1 ? " was" : "s were"} left out to fit this brief.`] : [])
+  ];
+}
+
 // The spec section of a design or intent brief.
 function specSection(role, spec) {
-  if (spec.body) return `The approved spec: the description of pull request #${spec.number}.\n${fenced(spec.body, "markdown")}`;
+  if (spec.body) return `The spec (PR description), from pull request #${spec.number}:\n${fenced(spec.body, "markdown")}`;
   const without = role === "intent" ? "Work from the developer's messages, and say in the summary that there was no spec." : "Ask the questions of the diff alone, and say in the summary that there was no spec.";
   return `There is no spec for this branch: ${spec.missing}. ${without}`;
 }
@@ -176,9 +192,7 @@ function reviewPrompt(project, brief, { inventory, diff, spec, captures }) {
   if (brief.kind === "mrr") sections.push("Findings are defects that should block this change: bugs, broken invariants, security or data problems, a piece that should not exist, or a change too broad to assess. Weigh likelihood and blast radius; an unlikely edge case that fails safely belongs in the summary. If accepting the change depends on a product choice the developer hasn't made, put it in questions as a plain question for the developer; a question alone is not a NO_GO, and do not pick the answer.");
   sections.push("Put deferred scope, optional improvements, and other nonblocking observations in the summary, not findings. A GO with observations is valid. Do not modify the candidate.");
   if (spec) sections.push(specSection(brief.role, spec));
-  if (brief.role === "intent") sections.push(captures.length
-    ? `The developer's own messages, captured as they were sent from sessions in this repository, oldest first. Each is labelled with the branch it was sent from; use the ones that bear on this branch. The end of the agent message each one answers is there so short replies make sense; it is not the developer's view.\n\n${renderCaptures(captures)}`
-    : "No messages from the developer were captured for this repository. Say so in the summary.");
+  if (brief.role === "intent") sections.push(...messageSections(brief, captures));
   sections.push(...earlierFindings(brief), RETURN_REVIEW(brief));
   // The diff goes last, so a reviewer that truncates a long brief still has the contract.
   if (diff != null) sections.push(`The diff under review (${short(brief.baseHead)}..${short(brief.tree || brief.head)}):\n\n${fenced(diff, "diff")}`, `Reminder: return only the JSON object described above, with briefId="${brief.id}".`);
@@ -243,7 +257,7 @@ const reviewBrief = (project, target, extra = {}) => async (value, { notes }) =>
   const fullDiff = await diffText(target);
   const diff = Buffer.byteLength(fullDiff) > MAX_EMBEDDED_DIFF ? null : fullDiff;
   if (diff == null) notes.push(`  diff: too large to embed (${Math.round(Buffer.byteLength(fullDiff) / 1024)} KB); the prompt gives the git diff command instead`);
-  return reviewPrompt(project, value, { inventory: await diffInventory(target), diff, captures: [], ...extra });
+  return reviewPrompt(project, value, { inventory: await diffInventory(target), diff, captures: null, ...extra });
 };
 
 async function crr(flags) {
@@ -292,7 +306,7 @@ async function mrr(flags) {
   if (!roles.length) throw new Error(`Every seat already reviewed ${short(target.head)}; fr status shows the result`);
   const lines = [`MRR of ${target.branch} at ${short(target.head)} against origin/${project.baseBranch} (${short(target.baseHead)})`];
   const spec = roles.some((role) => ["design", "intent"].includes(role)) ? await readSpec(project, target, lines) : null;
-  const captures = roles.includes("intent") ? recentCaptures(await store.captures(project.id)) : [];
+  const captures = roles.includes("intent") ? intentCaptures(await store.captures(project.id), target.branch) : null;
   const ancestors = await ancestorHeads(target.repoRoot, target.head, target.baseHead);
   for (const role of roles) {
     const models = config.seats[role];
@@ -301,7 +315,7 @@ async function mrr(flags) {
     const pick = ({ id, text: findingText }) => ({ id, text: findingText });
     const fields = { ...(seated.open.length ? { prior: seated.open.map(pick) } : {}), ...(seated.accepted.length ? { accepted: seated.accepted.map(pick) } : {}) };
     const prompt = role === "first-use" ? (value, { sandbox }) => firstUsePrompt(value, sandbox)
-      : reviewBrief(project, target, { spec: ["design", "intent"].includes(role) ? spec : null, captures: role === "intent" ? captures : [] });
+      : reviewBrief(project, target, { spec: ["design", "intent"].includes(role) ? spec : null, captures: role === "intent" ? captures : null });
     lines.push(...await brief(project, target, { role, model: model || models[0], fields, prompt, sandboxed: role === "first-use" }));
     if (!model && models.length > 1) lines.push(`  other ${role} models, if this one cannot start: ${models.slice(1).join(", ")}`);
   }

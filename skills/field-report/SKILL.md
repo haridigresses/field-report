@@ -30,7 +30,7 @@ Once the first commit is pushed, open a draft pull request with the spec as its 
 **MRR (merge-ready review)**, before the pull request is marked ready for review. Fetch `origin` so `origin/<base>` is current. First, the drift check: paste the current spec, the pull request description as it reads now, into the chat so the developer can see whether it drifted from what was built. Then run `fr mrr`. It briefs three seats:
 
 - **correctness**: bugs, security, data integrity, error paths, tests;
-- **design**: the TRR questions, asked of the diff against the approved spec: is anything overbuilt or assumed, and is this the simplest shape?
+- **design**: the TRR questions, asked of the diff against the spec (PR description): is anything overbuilt or assumed, and is this the simplest shape?
 - **intent**: whether the diff does what the spec and the developer's own messages ask, and only that.
 
 A brief holds only fixed rubric text, the diff, the spec and the developer's captured messages, plus, on a rerun, the seat's own earlier findings. Correctness gets neither the spec nor the messages; design gets the spec; intent gets both. `fr mrr` names the pull request it read the spec from. With no open pull request, or one with no description, the briefs say there is no spec; if `gh` fails, `fr` also warns.

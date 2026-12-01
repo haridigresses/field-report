@@ -105,7 +105,7 @@ test("CRR briefs the staged tree, records against it, and never touches the MRR 
   assert.doesNotMatch(prompt, /git diff --no-ext-diff/);
   assert.match(prompt, /Try to falsify the change\./);
   assert.doesNotMatch(prompt, /documents it names|merge-ready/, "reviewers aren't pointed at the repository's own review docs");
-  assert.doesNotMatch(prompt, /approved spec|There is no spec|The developer wrote/, "CRR gets neither the spec nor the messages");
+  assert.doesNotMatch(prompt, /spec \(PR description\)|There is no spec|The developer wrote/, "CRR gets neither the spec nor the messages");
   const file = path.join(ctx.root, "crr.json");
   await writeFile(file, `Reviewed the staged tree.\n\n${JSON.stringify(envelope("NO_GO", { findings: ["Gap the author should fix"] }))}\n`);
   assert.match(await fr(["crr", "--record", file], ctx.repo, ctx.state), /Recorded crr NO_GO by unspecified/, "CRR records without a model");
@@ -147,17 +147,37 @@ test("MRR briefs the three seats: design gets the spec, intent the spec and the 
     assert.match(prompt, /```diff\ndiff --git a\/README\.md b\/README\.md\n[\s\S]*-test\n\+feature\n```/, "MRR carries base..head");
     assert.doesNotMatch(prompt, /Commit messages|Body explains why|Author's notes/, "no agent-written inputs");
   }
-  const spec = /The approved spec: the description of pull request #7\.\n```markdown\n## Problem\nThe README is stale\./;
+  const spec = /The spec \(PR description\), from pull request #7:\n```markdown\n## Problem\nThe README is stale\./;
   assert.match(design, spec);
   assert.match(design, /1\. Is any of this overengineering[\s\S]*A piece the spec asks for is needed/);
   assert.doesNotMatch(design, /The developer wrote/);
   assert.match(intent, spec);
-  assert.match(intent, /sent from branch feature\nThe host \(claude\) gave no transcript, so the agent's message this answers isn't shown\.\nThe developer wrote:\n```text\nMake the README say feature\.\n```/);
+  assert.match(intent, /Sent from branch feature, oldest first:\n\n### [^\n]*sent from branch feature\nThe host \(claude\) gave no transcript, so the agent's message this answers isn't shown\.\nThe developer wrote:\n```text\nMake the README say feature\.\n```/);
   assert.match(intent, /The host \(devin\) gave no transcript[^\n]*\nThe developer wrote:\n```text\nYes, ship it\.\n```/);
-  assert.doesNotMatch(correctness, /approved spec|The developer wrote/);
+  assert.doesNotMatch(correctness, /spec \(PR description\)|The developer wrote/);
   assert.match(await frFails(["mrr", "--model", "x"], ctx.repo, ctx.state), /name only that seat with --seats <seat>/);
   assert.match(await frFails(["mrr", "--seats", "design", "--model", "not-listed"], ctx.repo, ctx.state), /not a design model/);
   assert.match(await frFails(["mrr", "--seats", "review"], ctx.repo, ctx.state), /Seats are correctness, design, intent, first-use/);
+});
+
+test("intent gets this branch's messages first, then other branches' by recency, and says when some were left out", async () => {
+  const ctx = await fixture();
+  await feature(ctx);
+  const other = path.join(ctx.root, "other-wt");
+  await git(["worktree", "add", "-q", "-b", "other", other], ctx.repo);
+  const sayIn = (cwd, message) => spawnSync(process.execPath, [cli, "hook", "prompt-submit", "claude"], { cwd, env: env(ctx.state), input: JSON.stringify({ cwd, prompt: message }), encoding: "utf8" });
+  sayIn(ctx.repo, `Old paste: ${"p".repeat(155 * 1024)}`);
+  sayIn(ctx.repo, "Feature, first.");
+  sayIn(other, `Other, older. ${"o".repeat(5 * 1024)}`);
+  sayIn(ctx.repo, "Feature, second.");
+  sayIn(other, `Other, newer, long: ${"q".repeat(44 * 1024)}`);
+  const id = briefIds(await fr(["mrr", "--seats", "intent"], ctx.repo, ctx.state)).intent;
+  const prompt = await readFile(path.join(ctx.state, "briefs", `${id}.md`), "utf8");
+  const at = (text) => prompt.indexOf(text);
+  assert.ok(at("Sent from branch feature, oldest first:") < at("Old paste") && at("Old paste") < at("Feature, first.") && at("Feature, first.") < at("Feature, second."), "this branch's messages first, oldest first");
+  assert.ok(at("Feature, second.") < at("Sent from other branches, most recent first") && at("Sent from other branches") < at("Other, newer"));
+  assert.equal(at("Other, older."), -1, "the window fills with this branch's messages, then the most recent of the others");
+  assert.match(prompt, /1 message was left out to fit this brief\./);
 });
 
 test("without a pull request, or when gh fails, the briefs say there is no spec", async () => {

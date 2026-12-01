@@ -17,7 +17,7 @@ The agent can work in Claude Code, Codex, Cursor, Antigravity or Devin. Any CLI 
 MRR's three seats each ask a different question:
 
 - **correctness:** bugs, security, data integrity, error paths and tests.
-- **design:** the TRR questions, asked of the diff against the approved spec: is anything overbuilt or assumed, and is this the simplest shape?
+- **design:** the TRR questions, asked of the diff against the spec (PR description): is anything overbuilt or assumed, and is this the simplest shape?
 - **intent:** whether the diff does what the spec and the developer's own messages ask, and only that.
 
 A fourth seat, **first-use**, runs only when the developer asks for it. It tries the project at HEAD for its purpose in a sandbox clone and reports where a new user would get stuck.

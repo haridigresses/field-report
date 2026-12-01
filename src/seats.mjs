@@ -16,8 +16,8 @@ export const SEAT_ROLES = [...REVIEW_ROLES, ...OPTIONAL_ROLES];
 // What each seat checks; shown on the settings page.
 export const SEAT_PURPOSES = {
   correctness: "Bugs, security, data integrity, error paths, and whether the tests cover them.",
-  design: "The tabula rasa questions, asked of the diff against the approved spec: is anything overbuilt or assumed, and is this the simplest shape?",
-  intent: "Whether the change does what the approved spec and the developer's own messages ask, and only that.",
+  design: "The tabula rasa questions, asked of the diff against the spec (PR description): is anything overbuilt or assumed, and is this the simplest shape?",
+  intent: "Whether the change does what the spec (PR description) and the developer's own messages ask, and only that.",
   "first-use": "Runs only when asked for. Uses the project at HEAD for its purpose in a sandbox, and reports where a new user would get stuck."
 };
 // Launch templates may use these. Paths arrive shell-quoted; {diff} is the
