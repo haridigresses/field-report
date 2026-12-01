@@ -239,8 +239,14 @@ test("recording settles a seat once per head; a user's acceptance or a newer hea
   assert.match(carried, /open gate at \w+: CARRIED: correctness reviewed \w+, 1 line changed since;.*Rerun those seats, or record the developer's decision to skip with fr skip --actor <name>/);
   assert.match(await fr(["status"], ctx.repo, ctx.state), /^MRR: CARRIED: correctness/m);
   assert.match(await frFails(["skip"], ctx.repo, ctx.state), /Specify --actor/);
-  assert.match(await fr(["skip", "--actor", "dev"], ctx.repo, ctx.state), /Recorded dev's skip of the rerun for \w+ \(correctness, design, intent\)/);
+  assert.match(await fr(["skip", "--actor", "dev"], ctx.repo, ctx.state), /Recorded dev's skip of the rerun for \w+ \(correctness reviewed \w+, 1 line changed since; design/);
+  const skip = (await readFile(path.join(ctx.state, "branches", "sample", "feature.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line)).find((entry) => entry.type === "skip");
+  assert.deepEqual([skip.actor, skip.carried.map((seat) => [seat.role, seat.linesChanged])], ["dev", [["correctness", 1], ["design", 1], ["intent", 1]]]);
   assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY \(rerun skipped by dev for this HEAD; correctness reviewed \w+, 1 line changed since/);
+  await writeFile(path.join(ctx.repo, "scratch.txt"), "x\n");
+  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /- carried, rerun skipped by dev for this HEAD: correctness/, "a block after a skip doesn't ask for the skipped rerun");
+  const { rm } = await import("node:fs/promises");
+  await rm(path.join(ctx.repo, "scratch.txt"));
   assert.match(await frFails(["skip", "--actor", "dev"], ctx.repo, ctx.state), /The gate is READY at \w+; a skip applies only when it is CARRIED/);
   await commit(ctx.repo, "later.txt", "a\nb\n", "Later");
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /CARRIED: correctness reviewed \w+, 3 lines changed since/, "the skip was for that HEAD only");
@@ -253,8 +259,11 @@ test("a seat rerun after a fix verifies that seat's own open findings", async ()
   await feature(ctx);
   const ids = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
   await recordMrr(ctx, ids.correctness, envelope("NO_GO", { findings: ["Real bug"] }));
+  for (const role of ["design", "intent"]) await recordMrr(ctx, ids[role], envelope());
   await commit(ctx.repo, "fix.txt", "fix\n", "Fix the bug");
-  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /correctness NO_GO at \w+; rerun this seat after the fix: F1: Real bug/);
+  const blocked = await frFails(["gate", "open"], ctx.repo, ctx.state);
+  assert.match(blocked, /correctness NO_GO at \w+; rerun this seat after the fix: F1: Real bug/);
+  assert.match(blocked, /- carried, to rerun once unblocked: design reviewed \w+, 1 line changed since; intent reviewed \w+, 1 line changed since/, "a block still names the carried seats");
   const rerun = briefIds(await fr(["mrr", "--seats", "correctness"], ctx.repo, ctx.state));
   const prompt = await readFile(path.join(ctx.state, "briefs", `${rerun.correctness}.md`), "utf8");
   assert.match(prompt, /open findings from an earlier head\. Account for every one by its ID[\s\S]*- F1: Real bug/);

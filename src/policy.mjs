@@ -125,9 +125,11 @@ export function evaluateMrr({ target, entries, ancestors }) {
 // READY when every panel seat has reviewed HEAD, CARRIED when one relies on
 // an earlier commit's review, BLOCKED otherwise. The developer's skip of the
 // rerun, recorded for this HEAD, turns CARRIED into READY.
+// Carried seats are named even when the gate is BLOCKED, so CARRIED isn't a
+// surprise once the block is fixed.
 export function gateVerdict(gate, reasons, skip = null) {
-  if (reasons.length) return { word: "BLOCKED", carried: [] };
-  const carried = Object.values(gate.seats).filter((seat) => seat.carried && !seat.optional);
+  const carried = Object.values(gate.seats).filter((seat) => seat.carried && !seat.optional && seat.state === "satisfied");
+  if (reasons.length) return { word: "BLOCKED", carried };
   if (!carried.length) return { word: "READY", carried };
   return { word: skip ? "READY" : "CARRIED", carried, skip };
 }

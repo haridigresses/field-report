@@ -391,15 +391,22 @@ function evidence(gate) {
   return Object.values(gate.seats).filter((seat) => seat.review).map(({ review }) => `  ${review.role}: ${review.verdict} by ${review.model} at ${short(review.head)} — readiness ${review.scores.mergeReadiness}, structural risk ${review.scores.structuralRisk}, quality ${review.scores.implementationQuality}, evidence ${review.scores.evidenceConfidence}, outcome ${review.scores.outcomeConfidence}. ${review.summary}`);
 }
 
+// Each carried seat, with the lines changed since its review.
+async function carriedSeats(carried, target) {
+  return Promise.all(carried.map(async (seat) => ({ role: seat.role, head: seat.head, linesChanged: await linesChanged(target.repoRoot, seat.head, target.head) })));
+}
+
+const describeCarried = (seats) => seats.map((seat) => `${seat.role} reviewed ${short(seat.head)}, ${seat.linesChanged} line${seat.linesChanged === 1 ? "" : "s"} changed since`).join("; ");
+
 // The gate's first line: READY, BLOCKED, or CARRIED naming each seat that
 // relies on an earlier commit and how many lines changed since.
 async function gateLine(result, reasons, target, entries) {
   const skip = entries.filter((entry) => entry.type === "skip" && entry.head === target.head).at(-1) || null;
   const verdict = gateVerdict(result, reasons, skip);
-  const lines = (count) => `${count} line${count === 1 ? "" : "s"}`;
-  if (!verdict.carried.length) return { word: verdict.word, line: verdict.word === "READY" ? "READY on this HEAD" : verdict.word };
-  const seats = (await Promise.all(verdict.carried.map(async (seat) => `${seat.role} reviewed ${short(seat.head)}, ${lines(await linesChanged(target.repoRoot, seat.head, target.head))} changed since`))).join("; ");
-  return { word: verdict.word, line: verdict.word === "READY" ? `READY (rerun skipped by ${skip.actor} for this HEAD; ${seats})` : `CARRIED: ${seats}. Rerun those seats, or record the developer's decision to skip with fr skip --actor <name>` };
+  const seats = describeCarried(await carriedSeats(verdict.carried, target));
+  if (verdict.word === "BLOCKED") return { word: verdict.word, line: "BLOCKED", notes: !seats ? [] : [skip ? `carried, rerun skipped by ${skip.actor} for this HEAD: ${seats}` : `carried, to rerun once unblocked: ${seats}`] };
+  if (!verdict.carried.length) return { word: verdict.word, line: "READY on this HEAD", notes: [] };
+  return { word: verdict.word, notes: [], line: verdict.word === "READY" ? `READY (rerun skipped by ${skip.actor} for this HEAD; ${seats})` : `CARRIED: ${seats}. Rerun those seats, or record the developer's decision to skip with fr skip --actor <name>` };
 }
 
 async function status() {
@@ -413,7 +420,8 @@ async function status() {
   try {
     const { target, gate } = await mrrGate(project, state);
     const reasons = [...gate.reasons, ...openReasons({ checkout: state, target })];
-    lines.push(`MRR: ${(await gateLine(gate, reasons, target, entries)).line}`, ...reasons.map((reason) => `- ${reason}`), ...gate.notes.map((note) => `- ${note}`), ...evidence(gate));
+    const { line, notes } = await gateLine(gate, reasons, target, entries);
+    lines.push(`MRR: ${line}`, ...reasons.map((reason) => `- ${reason}`), ...[...notes, ...gate.notes].map((note) => `- ${note}`), ...evidence(gate));
   } catch (error) { lines.push(`MRR: unavailable: ${error.message}`); }
   return lines;
 }
@@ -434,7 +442,8 @@ async function gate(action) {
   else {
     if (!entries.some((entry) => entry.type === "review" && entry.kind === "crr")) result.notes.push("no CRR recorded on this branch (this does not block)");
   }
-  const { word, line } = await gateLine(result, reasons, target, entries);
+  const { word, line, notes } = await gateLine(result, reasons, target, entries);
+  result.notes.unshift(...notes);
   lines.unshift(`${state.branch} ${action} gate at ${short(target.head)}: ${line}`);
   lines.push(...reasons.map((reason) => `- ${reason}`), ...result.notes.map((note) => `- ${note}`), ...evidence(result));
   if (word !== "READY") process.exitCode = 1;
@@ -560,8 +569,9 @@ async function main() {
     const skipped = entries.some((entry) => entry.type === "skip" && entry.head === target.head);
     const verdict = gateVerdict(result, [...result.reasons, ...openReasons({ checkout: state, target })], skipped);
     if (verdict.word !== "CARRIED") throw new Error(`The gate is ${verdict.word} at ${short(target.head)}; a skip applies only when it is CARRIED`);
-    await store.append(current.id, state.branch, { type: "skip", head: target.head, actor });
-    lines = [`Recorded ${actor}'s skip of the rerun for ${short(target.head)} (${verdict.carried.map((seat) => seat.role).join(", ")}). A new commit needs the seats again. Record it only when the developer decided to skip.`];
+    const carried = await carriedSeats(verdict.carried, target);
+    await store.append(current.id, state.branch, { type: "skip", head: target.head, actor, carried });
+    lines = [`Recorded ${actor}'s skip of the rerun for ${short(target.head)} (${describeCarried(carried)}). A new commit needs the seats again. Record it only when the developer decided to skip.`];
   } else if (command === "accept") {
     const findingId = text(flags, "finding", "Specify --finding <F-id>");
     const reason = text(flags, "reason");
