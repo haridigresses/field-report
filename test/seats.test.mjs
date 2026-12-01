@@ -47,7 +47,7 @@ test("a launch command fills placeholders, quoting paths and leaving JSON braces
   try {
     useConfig({ schemaVersion: 2, models: { m: { launch: `cd {repo} && tool --model {model} --allow "Bash({diff})" --cfg '{"mcpServers":{}}' < {prompt} > {output}` } }, seats: { correctness: ["m"], design: ["m"], intent: ["m"] } });
     const command = launchCommand("m", { repo: "/tmp/it's here", prompt: "/s/p.md", output: "/s/p.out", diff: "git diff a b --" });
-    assert.equal(command, `cd '/tmp/it'"'"'s here' && tool --model m --allow "Bash(git diff a b --)" --cfg '{"mcpServers":{}}' < '/s/p.md' > '/s/p.out'`);
+    assert.equal(command, `export FIELD_REPORT_REVIEW=1 && cd '/tmp/it'"'"'s here' && tool --model m --allow "Bash(git diff a b --)" --cfg '{"mcpServers":{}}' < '/s/p.md' > '/s/p.out'`);
     assert.equal(launchCommand("unknown", {}), null);
     // The quoted path survives a real shell.
     assert.equal((await exec("sh", ["-c", `cd '/' && echo {repo}`.replace("{repo}", "'/tmp/it'\"'\"'s here'")])).stdout.trim(), "/tmp/it's here");

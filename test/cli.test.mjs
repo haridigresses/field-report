@@ -106,7 +106,7 @@ test("CRR briefs the staged tree, records against it, and never touches the MRR 
   assert.match(status, /MRR: BLOCKED\n- missing correctness review\n- missing design review\n- missing intent review/);
   assert.doesNotMatch(status, /missing crr/);
   const configured = await fr(["crr", "--model", "claude-opus-5-5"], ctx.repo, ctx.state);
-  assert.match(configured, /launch: cd '.*' && claude --print .*--allowedTools "Read,Grep,Glob,Bash\(git diff [^"]*\)" /);
+  assert.match(configured, /launch: export FIELD_REPORT_REVIEW=1 && cd '.*' && claude --print .*--allowedTools "Read,Grep,Glob,Bash\(git diff [^"]*\)" /);
 });
 
 test("MRR briefs every seat; the intent seat carries commits, notes, the plan, and decisions", async () => {
@@ -119,7 +119,7 @@ test("MRR briefs every seat; the intent seat carries commits, notes, the plan, a
   const ids = briefIds(output);
   assert.deepEqual(Object.keys(ids), ["correctness", "design", "intent"]);
   assert.equal((output.match(/^  launch: /gm) || []).length, 3);
-  assert.match(output, new RegExp(`launch: cd '[^']+' && claude --print .*--allowedTools "Read,Grep,Glob,Bash\\(git diff [^"]*\\)" .* < '[^']+${ids.intent}\\.md' > '[^']+${ids.intent}\\.out'`));
+  assert.match(output, new RegExp(`launch: export FIELD_REPORT_REVIEW=1 && cd '[^']+' && claude --print .*--allowedTools "Read,Grep,Glob,Bash\\(git diff [^"]*\\)" .* < '[^']+${ids.intent}\\.md' > '[^']+${ids.intent}\\.out'`));
   assert.match(output, /other correctness models, if this one cannot start: gpt-5\.6-sol/);
   const intent = await readFile(path.join(ctx.state, "briefs", `${ids.intent}.md`), "utf8");
   assert.match(intent, /```diff\ndiff --git a\/README\.md b\/README\.md\n[\s\S]*-test\n\+feature\n```/, "MRR carries base..head");

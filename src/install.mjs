@@ -47,7 +47,8 @@ async function pruneEmpty(home, host, dir) {
 }
 
 // Install writes fr to ~/.local/bin, and for each present host links the
-// skills and adds one SessionStart entry; it also writes an example config
+// skills and adds its hook entries (SessionStart, and prompt-submit where the
+// host has it); it also writes an example config
 // if there is none and creates the state folder.
 // Every check runs before the first write, so a refusal changes nothing.
 export async function install({ runtimeRoot, home, env, execPath = process.execPath, configFile, stateRoot }) {
@@ -97,7 +98,7 @@ export async function install({ runtimeRoot, home, env, execPath = process.execP
   for (const { host, file, root } of hookFiles) {
     await writeJsonFile(file, addOurEntry(root, host, frBin));
     if (host.manifest && !(await exists(path.join(home, host.manifest)))) await writeJsonFile(path.join(home, host.manifest), AGY_MANIFEST);
-    lines.push(`added the ${host.id} SessionStart entry to ${file}`);
+    lines.push(`added the ${host.id} ${Object.values(host.events).join(" and ")} entries to ${file}`);
     if (host.id === "codex") lines.push("  Codex runs a changed hook only after you trust it: open codex and approve it under /hooks.");
   }
   if (!hosts.length) lines.push(`no agent host found (${HOSTS.map((host) => host.binary).join(", ")}); no skills or hooks installed`);
@@ -118,7 +119,7 @@ export async function install({ runtimeRoot, home, env, execPath = process.execP
 }
 
 // Uninstall removes what install added, found by marker: hook entries whose
-// command is fr hook session-start, skill links into this checkout, and the
+// command is fr hook session-start or prompt-submit, skill links into this checkout, and the
 // fr binaries. Files and folders left empty by that go too, so nothing left
 // behind makes a host look present. purge also removes state and config.
 export async function uninstall({ runtimeRoot, home, purge = false, stateRoot, configFile }) {
@@ -134,7 +135,7 @@ export async function uninstall({ runtimeRoot, home, purge = false, stateRoot, c
     if (removed) {
       if (Object.keys(root).length) await writeJsonFile(file, root);
       else await rm(file);
-      lines.push(`removed ${removed} SessionStart entr${removed === 1 ? "y" : "ies"} from ${file}`);
+      lines.push(`removed ${removed} hook entr${removed === 1 ? "y" : "ies"} from ${file}`);
     }
     const skillsDir = path.join(home, host.skills);
     for (const name of await readdir(skillsDir).catch(() => [])) {

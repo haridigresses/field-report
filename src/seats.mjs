@@ -100,11 +100,13 @@ export function configSource() { loadConfig(); return active.source; }
 
 const shellQuote = (value) => `'${String(value).replaceAll("'", "'\"'\"'")}'`;
 
-// The model's launch command with its placeholders filled in.
+// The model's launch command with its placeholders filled in. It runs with
+// FIELD_REPORT_REVIEW set, so the reviewer's own hooks know it isn't the
+// developer's session.
 export function launchCommand(modelId, values) {
   const entry = loadConfig().models[modelId];
   if (!entry) return null;
-  return entry.launch.replace(/\{([a-z]+)\}/g, (_, name) => (["prompt", "output", "repo"].includes(name) ? shellQuote(values[name]) : name === "model" ? modelId : values[name]));
+  return "export FIELD_REPORT_REVIEW=1 && " + entry.launch.replace(/\{([a-z]+)\}/g, (_, name) => (["prompt", "output", "repo"].includes(name) ? shellQuote(values[name]) : name === "model" ? modelId : values[name]));
 }
 
 // For the settings page: the file as written (or the shipped example when

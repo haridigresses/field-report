@@ -14,6 +14,12 @@ export async function gitCommonDir(cwd) {
   catch { return null; }
 }
 
+// The branch checked out at cwd, or null (detached, or not a repository).
+export async function branchAt(cwd) {
+  try { return (await run("git", ["branch", "--show-current"], cwd, 10_000)) || null; }
+  catch { return null; }
+}
+
 // The registered project whose repository contains cwd, or null.
 export async function projectFor(projects, cwd) {
   const current = await gitCommonDir(cwd);
