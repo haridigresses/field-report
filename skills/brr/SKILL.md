@@ -41,7 +41,7 @@ List every assumption the plan rests on, including ones implied earlier in the c
 
 ## 6. Settle the directional calls
 
-Use `fr-grill-me` on the open directional choices, one question at a time with a recommended answer. Write each answer in the plan's Decisions section. When a PR's branch starts, record the decisions that bind it with `fr decide` on that branch, because reviewers read their brief, not the plan. `fr mrr --brr <plan path>` also hands the plan to the intent seat.
+Use `fr-grill-me` on the open directional choices, one question at a time with a recommended answer. Write each answer in the plan's Decisions section. Ask in plain text so the developer's answers are captured. When a PR from the plan reaches MRR, `fr mrr --brr <plan path>` hands the signed-off plan to the purpose model along with the developer's messages.
 
 ## 7. Write the plan and get sign-off
 
