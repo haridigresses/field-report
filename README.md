@@ -2,7 +2,7 @@
 
 Field Report keeps a coding agent building what the developer asked for, gets the work independently reviewed before the pull request is marked ready, and keeps a record of those reviews.
 
-Before building, the agent writes a short spec, and the developer approves it in chat. Once the first commit is pushed, the spec becomes the draft pull request's description. The reviewers are separate models, ideally from different labs. Each one starts fresh, with none of the author's conversation, and reads only fixed rubric text, the diff, the spec and the developer's own captured messages. Field Report writes each reviewer a brief, records what comes back, and tells the developer whether the branch is READY, CARRIED or BLOCKED, and why. The coding agent drives all of this through the `fr` CLI and the `field-report` skill. The developer owns the product decisions and decides what to accept.
+Before building, the agent writes a short spec, and the developer approves it in chat. Once the first commit is pushed, the spec becomes the draft pull request's description. The reviewers are separate models, ideally from different labs. Each one starts fresh, with none of the author's conversation, and reads only fixed rubric text, the diff, the spec and the developer's own captured messages. Field Report writes each reviewer a brief, records what comes back, and tells the developer whether the branch is READY or BLOCKED, and why. The coding agent drives all of this through the `fr` CLI and the `field-report` skill. The developer owns the product decisions and decides what to accept.
 
 The agent can work in Claude Code, Codex, Cursor, Antigravity or Devin. Any CLI that can run read-only and print text can be a reviewer.
 
@@ -20,7 +20,7 @@ MRR's three seats each ask a different question:
 - **design:** the TRR questions, asked of the diff against the spec (PR description): is anything overbuilt or assumed, and is this the simplest shape?
 - **intent:** whether the diff does what the spec and the developer's own messages ask, and only that.
 
-A fourth seat, **first-use**, runs only when the developer asks for it. It tries the project at HEAD for its purpose in a sandbox clone and reports where a new user would get stuck.
+**First-use** isn't an MRR seat. When the developer asks, `fr first-use` clones HEAD into a fresh temporary folder and prints the launch command for the default first-use model, which tries the project for its purpose and reports where a new user would get stuck. Nothing is recorded; the agent brings the findings to the developer.
 
 A reviewer returns GO or NO_GO, with findings, open questions and scores. In MRR, a NO_GO finding blocks until it's fixed and that seat reviews the fixed commit, or until the developer accepts it. A seat that reviews again accounts for each of its earlier findings by ID, so a GO can't silently drop one. A CRR NO_GO blocks nothing: it's feedback for the commit, and only MRR decides READY.
 
@@ -30,7 +30,7 @@ A reviewer returns GO or NO_GO, with findings, open questions and scores. In MRR
 2. **Brief.** On a branch, `fr mrr` (or `fr crr`) writes one prompt file per seat. Each holds fixed rubric text and the exact diff under review, so reviewers never need to run git. Design also gets the spec, which is the description of the branch's open pull request; intent gets the spec and the developer's captured messages, this branch's first, then the most recent of other branches' (shown oldest first), up to about 200 KB, with a count of any left out. Nothing the agent wrote goes in: no notes, commit messages or decisions. `fr` then prints the command that launches each seat's model, filled in from the developer's config.
 3. **Review.** The agent runs those commands. Each reviewer runs read-only and prints a JSON verdict as text.
 4. **Record.** `fr mrr --record <output>` stores the verdict in the branch's log and gives each finding an id (`F1`, `F2`, …).
-5. **Gate.** `fr gate open` says READY when every seat has reviewed HEAD with a GO, or a NO_GO whose findings the developer accepted. It says CARRIED when a seat relies on an earlier commit's review, naming the seat and how many lines changed since; the developer can rerun the seat or skip the rerun for that HEAD, and the skip records the carried seats and lines. Otherwise it says BLOCKED, still naming any carried seats. `fr gate bots` also checks the pull request's CI results and unresolved review threads.
+5. **Gate.** `fr gate open` says READY when correctness, design and intent have each reviewed this exact HEAD and no finding is open, unless the developer accepted it. Otherwise it says BLOCKED, and why; a seat whose latest review is of an earlier commit is named with that commit. `fr gate bots` also checks the pull request's CI results and unresolved review threads.
 
 Agents learn the workflow from the `field-report` skill. When a session starts in a registered repo or one of its worktrees, a small hook tells the agent "Field Report is active here." Nothing is added to the repository itself, so teammates who don't use Field Report never see it.
 
@@ -94,11 +94,10 @@ git commit && git push                      # then a draft PR, with the spec as 
 git fetch origin && fr mrr                  # after pasting the current spec into the chat
 # run the three printed commands, then record each result:
 fr mrr --record <output> --brief <id>
-fr gate open                                # READY, CARRIED or BLOCKED, and why
+fr gate open                                # READY or BLOCKED, and why
 
 fr accept --finding F2 --reason "Unlikely and fails safe" --actor <developer's name>
-fr skip --actor <developer's name>          # the developer chose not to rerun a CARRIED seat on this HEAD
-fr mrr --seats first-use                    # only when the developer asks for it
+fr first-use                                # only when the developer asks for it; not recorded
 fr trr                                      # a cold TRR, when the developer asks
 fr gate bots                                # once the pull request is ready
 ```
@@ -128,14 +127,14 @@ The config lists each reviewer model with the shell command that launches it. Ea
 }
 ```
 
-`first-use` may be left out. Its models' commands use `{sandbox}` and nothing else from the checkout; review seats' commands may not use `{sandbox}`.
+`first-use` may be left out; `fr first-use` uses its first model. Its models' commands use `{sandbox}` and nothing else from the checkout; review seats' commands may not use `{sandbox}`.
 
 Field Report fills in these placeholders:
 
 - `{prompt}`, `{output}` and `{repo}`, shell-quoted;
 - `{model}`;
 - `{diff}`, the read-only `git diff` command. A reviewer needs it only when a diff is too large (over about 300 KB) to put in the brief;
-- `{sandbox}`, shell-quoted, for first-use only: a temporary folder holding a fresh clone of HEAD, removed once the review is recorded.
+- `{sandbox}`, shell-quoted, for first-use only: a fresh temporary folder holding a clone of HEAD in its `repo` folder, left for the OS to clear.
 
 Every printed command starts with `export FIELD_REPORT_REVIEW=1`, so a reviewer CLI's own Field Report hooks stay silent and don't capture the brief as the developer's words.
 
@@ -153,7 +152,7 @@ These limits are enforced by each CLI's own permission rules, so they are only a
 ## Good practice
 
 - **Use a different lab for each seat.** Three labs disagree more usefully than three models from one.
-- **Run MRR once before the PR is marked ready, not on every push.** Use CRR for fixes and bot feedback, and the developer asks for a final MRR when ready to merge. A carried seat shows how many lines changed since it reviewed, so the developer can rerun it or skip the rerun.
+- **Rerun stale seats before the PR is marked ready, not on every push after.** Once it's ready, use CRR for fixes and bot feedback, and the developer asks for a final MRR when ready to merge. Until then the gate names the seats that didn't see the latest commit.
 - **Fix real findings, and accept the rest deliberately.** Weigh each finding by how likely it is and how much it would hurt. An unlikely problem that fails safely is usually worth accepting with a reason, not worth new machinery.
 - **The developer answers product questions.** When a reviewer raises one, the agent brings it to the developer in plain text, so the answer is captured. If the answer changes direction, the agent updates the spec in the pull request description.
 - **Start new work on a new branch name.** Reviews belong to the branch name.

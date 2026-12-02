@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -81,12 +80,6 @@ export async function diffText(target) {
   catch (error) { throw new Error(error.stderr?.trim() || error.message); }
 }
 
-// Lines added plus removed between two commits.
-export async function linesChanged(repoRoot, from, to) {
-  const output = await run("git", ["diff", "--numstat", "--no-ext-diff", "--no-textconv", "--find-renames", from, to, "--"], repoRoot);
-  return output.split("\n").filter(Boolean).reduce((sum, line) => sum + (Number(line.split("\t")[0]) || 0) + (Number(line.split("\t")[1]) || 0), 0);
-}
-
 export async function diffInventory(target) {
   const output = await run("git", ["diff", "--numstat", "--no-ext-diff", "--no-textconv", "--find-renames", target.baseHead, target.tree || target.head, "--"], target.repoRoot);
   let additions = 0;
@@ -102,16 +95,14 @@ export async function diffInventory(target) {
 }
 
 // A fresh shallow clone of the target's branch at <dir>/repo, for first-use.
-// It refuses a clone whose HEAD isn't the reviewed head.
+// It refuses a clone whose HEAD isn't the target's head.
 export async function cloneHead(target, dir) {
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true });
   const repo = path.join(dir, "repo");
   await run("git", ["clone", "-q", "--depth", "1", "--single-branch", "--branch", target.branch, `file://${target.repoRoot}`, repo], dir, 120_000);
   // No way back: without an origin, nothing in the sandbox can push to the real repository.
   await run("git", ["remote", "remove", "origin"], repo);
   const head = await run("git", ["rev-parse", "HEAD"], repo);
-  if (head !== target.head) throw new Error(`The first-use clone is at ${head.slice(0, 12)}, not the reviewed head ${target.head.slice(0, 12)}`);
+  if (head !== target.head) throw new Error(`The first-use clone is at ${head.slice(0, 12)}, not HEAD ${target.head.slice(0, 12)}`);
   return dir;
 }
 
@@ -121,17 +112,6 @@ export async function openPullRequest(project, branch, cwd = process.cwd()) {
   if (project.githubRepo) args.push("--repo", project.githubRepo);
   const [pr] = JSON.parse(await run("gh", args, cwd));
   return pr ? { number: pr.number, body: pr.body || "" } : null;
-}
-
-// Commits in baseHead..head (HEAD itself included), mapped to how far behind
-// HEAD each is. A seat's review of one of them carries forward. Bounding the
-// walk by the merge base keeps a reused branch name from inheriting reviews
-// of work that was already merged.
-export async function ancestorHeads(repoRoot, head, baseHead) {
-  const commits = (await run("git", ["rev-list", "--topo-order", `${baseHead}..${head}`], repoRoot)).split("\n").filter(Boolean);
-  const result = new Map(commits.map((sha, index) => [sha, index]));
-  result.set(head, 0);
-  return result;
 }
 
 export async function pullRequest(project, branch, cwd = process.cwd()) {

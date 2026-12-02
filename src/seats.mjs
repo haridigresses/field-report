@@ -10,15 +10,14 @@ import { fileURLToPath } from "node:url";
 
 // The panel: every MRR runs these three seats.
 export const REVIEW_ROLES = ["correctness", "design", "intent"];
-// Seats that run only when asked for. Each may list no models.
-export const OPTIONAL_ROLES = ["first-use"];
-export const SEAT_ROLES = [...REVIEW_ROLES, ...OPTIONAL_ROLES];
+// first-use isn't an MRR seat: fr first-use launches its default model, unrecorded.
+export const SEAT_ROLES = [...REVIEW_ROLES, "first-use"];
 // What each seat checks; shown on the settings page.
 export const SEAT_PURPOSES = {
   correctness: "Bugs, security, data integrity, error paths, and whether the tests cover them.",
   design: "The tabula rasa questions, asked of the diff against the spec (PR description): is anything overbuilt or assumed, and is this the simplest shape?",
   intent: "Whether the change does what the spec (PR description) and the developer's own messages ask, and only that.",
-  "first-use": "Runs only when asked for. Uses the project at HEAD for its purpose in a sandbox, and reports where a new user would get stuck."
+  "first-use": "Not an MRR seat: fr first-use runs it when asked for. Uses the project at HEAD for its purpose in a sandbox, and reports where a new user would get stuck. It may list no models."
 };
 // Launch templates may use these. Paths arrive shell-quoted; {diff} is the
 // exact read-only inspection command for the brief's target.
@@ -76,7 +75,7 @@ export function parseConfig(raw) {
   const seats = {};
   for (const role of SEAT_ROLES) {
     const list = rawSeats[role];
-    if (list == null && OPTIONAL_ROLES.includes(role)) continue;
+    if (list == null && role === "first-use") continue;
     if (!Array.isArray(list) || !list.length) fail(`seats.${role} must list at least one model id`);
     const missing = list.find((id) => !models[id]);
     if (missing != null) fail(`seats.${role} lists ${JSON.stringify(missing)}, which is not in models`);
@@ -118,7 +117,7 @@ const shellQuote = (value) => `'${String(value).replaceAll("'", "'\"'\"'")}'`;
 export function launchCommand(modelId, values) {
   const entry = loadConfig().models[modelId];
   if (!entry) return null;
-  if (entry.launch.includes("{sandbox}") && !values.sandbox) throw new Error(`${modelId} launches in a {sandbox}, which only a first-use brief has; pick another model`);
+  if (entry.launch.includes("{sandbox}") && !values.sandbox) throw new Error(`${modelId} launches in a {sandbox}, which only fr first-use gives; pick another model`);
   return "export FIELD_REPORT_REVIEW=1 && " + entry.launch.replace(/\{([a-z]+)\}/g, (_, name) => (["prompt", "output", "repo", "sandbox"].includes(name) ? shellQuote(values[name]) : name === "model" ? modelId : values[name]));
 }
 

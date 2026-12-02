@@ -1,7 +1,7 @@
 import "./seats-config.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, NO_GITHUB_CHECKS_REASON, openReasons, gateVerdict, REVIEW_ROLES, validateReview } from "../src/policy.mjs";
+import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, NO_GITHUB_CHECKS_REASON, openReasons, REVIEW_ROLES, validateReview } from "../src/policy.mjs";
 
 const head = "a".repeat(40), baseHead = "b".repeat(40), tree = "c".repeat(40), older = "d".repeat(40);
 const target = { head, baseHead };
@@ -51,26 +51,19 @@ test("MRR is READY only with a deciding review from every seat; CRR findings nev
   assert.deepEqual(findingLedger([crr]), []);
   const ready = evaluateMrr({ target, entries: [crr, ...panel()] });
   assert.equal(ready.ready, true);
-  assert.deepEqual(gateVerdict(ready, []), { word: "READY", carried: [] });
-  assert.equal(gateVerdict(ready, ["checkout has uncommitted changes"]).word, "BLOCKED");
 });
 
-test("a seat's review of an earlier head carries forward, bounded by the ancestors map", () => {
-  const entries = panel({ design: { brief: { head: older } } });
-  const ancestors = new Map([[head, 0], [older, 2]]);
-  const carried = evaluateMrr({ target, entries, ancestors });
-  assert.equal(carried.ready, true);
-  assert.equal(gateVerdict(carried, []).word, "CARRIED");
-  assert.deepEqual(gateVerdict(carried, []).carried.map((seat) => seat.role), ["design"]);
-  assert.equal(gateVerdict(carried, [], { actor: "dev" }).word, "READY", "a recorded skip turns CARRIED into READY");
-  // A head outside base..HEAD (a reused branch name) does not count.
-  assert.match(evaluateMrr({ target, entries, ancestors: new Map([[head, 0]]) }).reasons.join(" "), /missing design review/);
+test("a seat whose latest review is of an earlier commit blocks, naming that commit; old skip entries are ignored", () => {
+  const entries = [...panel({ design: { brief: { head: older } } }), { type: "skip", head, actor: "dev", carried: [] }];
+  const stale = evaluateMrr({ target, entries });
+  assert.equal(stale.ready, false);
+  assert.deepEqual(stale.reasons, ["design last reviewed dddddddddddd (GO), not this HEAD"]);
+  assert.equal(stale.seats.design.review.head, older, "its latest review is still shown");
 });
 
-test("the reviewed commit nearest HEAD is a seat's evidence, but a finding no later review resolved still blocks", () => {
-  const ancestors = new Map([[head, 0], [older, 1]]);
+test("HEAD's review is a seat's evidence, but a finding no later review resolved still blocks", () => {
   const entries = [review("design"), review("design", { brief: { head: older }, verdict: "NO_GO", findings: ["Old defect"] }), review("correctness"), review("intent")];
-  const gate = evaluateMrr({ target, entries, ancestors });
+  const gate = evaluateMrr({ target, entries });
   assert.equal(gate.seats.design.review.verdict, "GO", "HEAD's review is the evidence");
   assert.match(gate.reasons.join(" "), /design has open findings from an earlier review; rerun this seat to account for them.*F1: Old defect/, "a GO that never saw F1 doesn't clear it");
 });
@@ -169,11 +162,10 @@ test("a review accounts for every prior finding by ID; a still-present one keeps
   assert.throws(() => validateReview({ ...envelope(), resolved: ["F1"] }, brief("design")), /accounts for F1, which its brief didn't deliver/);
   const resolved = rerun({ resolved: ["F1", "F2"] });
   assert.deepEqual([resolved.resolved, resolved.stillPresent], [["F1", "F2"], []]);
-  const ancestors = new Map([[head, 0], [older, 1]]);
-  assert.equal(evaluateMrr({ target, entries: [...entries, resolved], ancestors }).ready, true);
+  assert.equal(evaluateMrr({ target, entries: [...entries, resolved] }).ready, true);
   const still = rerun({ verdict: "NO_GO", resolved: ["F2"], stillPresent: ["F1"] });
-  const blocked = evaluateMrr({ target, entries: [...entries, still], ancestors });
+  const blocked = evaluateMrr({ target, entries: [...entries, still] });
   assert.match(blocked.reasons.join(" "), /design NO_GO on this head.*F1: Overbuilt cache/);
   assert.doesNotMatch(blocked.reasons.join(" "), /F2/);
-  assert.equal(evaluateMrr({ target, entries: [...entries, still, accept("F1")], ancestors }).ready, true, "accepting the carried ID clears it");
+  assert.equal(evaluateMrr({ target, entries: [...entries, still, accept("F1")] }).ready, true, "accepting the still-present ID clears it");
 });
