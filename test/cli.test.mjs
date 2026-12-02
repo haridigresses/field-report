@@ -175,7 +175,7 @@ test("intent gets this branch's messages first, then other branches' by recency,
   const prompt = await readFile(path.join(ctx.state, "briefs", `${id}.md`), "utf8");
   const at = (text) => prompt.indexOf(text);
   assert.ok(at("Sent from branch feature, oldest first:") < at("Old paste") && at("Old paste") < at("Feature, first.") && at("Feature, first.") < at("Feature, second."), "this branch's messages first, oldest first");
-  assert.ok(at("Feature, second.") < at("Sent from other branches, most recent first") && at("Sent from other branches") < at("Other, newer"));
+  assert.ok(at("Feature, second.") < at("Sent from other branches, oldest first") && at("Sent from other branches") < at("Other, newer"));
   assert.equal(at("Other, older."), -1, "the window fills with this branch's messages, then the most recent of the others");
   assert.match(prompt, /1 message was left out to fit this brief\./);
 });

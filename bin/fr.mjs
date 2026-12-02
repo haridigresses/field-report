@@ -97,13 +97,16 @@ async function context() {
   return { project, state: await checkout() };
 }
 
+// The TRR questions, shared by the design seat and fr trr.
+const TRR_QUESTIONS = `1. Is any of this overengineering, or variance in product assumptions the developer did not specify or request?
+2. Is this the simplest possible shape of implementation?
+3. If you came into this in a vacuum, what would you slash / simplify / streamline, where the juice is not worth the squeeze, or a product decision is unnecessary and adds cruft or layers of logic that are not justified?`;
+
 const RUBRIC = {
   crr: "CRR: is this commit competent, and are there gaps the author should fix before keeping it? Stay short.",
   correctness: "Correctness seat: bugs, security, data integrity, error paths, regressions, and whether the tests cover them.",
   design: `Design seat: ask these questions of the diff, against the spec (PR description) below.
-1. Is any of this overengineering, or variance in product assumptions the developer did not specify or request?
-2. Is this the simplest possible shape of implementation?
-3. If you came into this in a vacuum, what would you slash / simplify / streamline, where the juice is not worth the squeeze, or a product decision is unnecessary and adds cruft or layers of logic that are not justified?
+${TRR_QUESTIONS}
 A piece the spec asks for is needed: judge how it is built, not whether it should exist. Do not invent product decisions.`,
   intent: "Intent seat: compare the diff against the spec (PR description) and the developer's own messages below. Does the change do what they ask, and only that? Look for requirements nobody stated, scope beyond the request, and behavior a user would not expect."
 };
@@ -133,7 +136,7 @@ function intentCaptures(captures, branch) {
     size += cost;
     kept.add(entry);
   }
-  return { ours: ours.filter((entry) => kept.has(entry)), theirs: theirs.filter((entry) => kept.has(entry)).reverse(), omitted: captures.length - kept.size };
+  return { ours: ours.filter((entry) => kept.has(entry)), theirs: theirs.filter((entry) => kept.has(entry)), omitted: captures.length - kept.size };
 }
 
 // Each message with when and on which branch it was sent, and the end of the
@@ -153,7 +156,7 @@ function messageSections(brief, { ours, theirs, omitted }) {
   return [
     "The developer's own messages, captured as they were sent from sessions in this repository. The end of the agent message each one answers is there so short replies make sense; it is not the developer's view.",
     ours.length ? `Sent from branch ${brief.branch}, oldest first:\n\n${renderCaptures(ours)}` : `None were sent from branch ${brief.branch}.`,
-    ...(theirs.length ? [`Sent from other branches, most recent first; use the ones that bear on this branch:\n\n${renderCaptures(theirs)}`] : []),
+    ...(theirs.length ? [`Sent from other branches, oldest first; use the ones that bear on this branch:\n\n${renderCaptures(theirs)}`] : []),
     ...(omitted ? [`${omitted} message${omitted === 1 ? " was" : "s were"} left out to fit this brief.`] : [])
   ];
 }
@@ -327,9 +330,7 @@ async function mrr(flags) {
 
 // TRR is fully cold: the rubric and the diff, nothing else. It isn't recorded.
 const TRR_RUBRIC = `Do not review correctness, tests, or security except where they exist only to support unjustified machinery.
-1. Is any of this overengineering, or variance in product assumptions the developer did not specify or request?
-2. Is this the simplest possible shape of implementation?
-3. If you came into this in a vacuum, what would you slash / simplify / streamline, where the juice is not worth the squeeze, or a product decision is unnecessary and adds cruft or layers of logic that are not justified?
+${TRR_QUESTIONS}
 4. For that simpler shape: stay on this branch, or rebuild? Say which, and why. Stay on this branch only if the current commits can be edited into that shape. Call for a rebuild if the accumulated mechanism should be discarded and started over.
 Separate blockers-to-slash from optional taste. Do not invent product decisions.
 Stay read-only and do not use MCP servers. Reply in prose.`;
