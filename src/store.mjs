@@ -43,7 +43,7 @@ async function writeJson(file, value) {
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
 // A project points at two outside places: where agents file todos and where
-// BRR plans live. Each is a service plus an optional free-text reference.
+// multi-PR plans live. Each is a service plus an optional free-text reference.
 // Field Report stores only the pointer. Changing the service drops the old
 // reference unless the same update names one.
 export const TODO_SERVICES = ["github", "linear", "notion", "ref"];
@@ -71,15 +71,17 @@ export const destinationTarget = (value) => `${value.service}${value.reference ?
 export function defaultStateRoot() { return process.env.FIELD_REPORT_STATE_ROOT || DEFAULT_ROOT; }
 
 // State is keyed by (project, branch): one append-only log per branch holds
-// its briefs, reviews, decisions and acceptances.
+// its briefs, reviews, acceptances and skipped reruns. Each project also has
+// one log of the developer's captured messages.
 export function createStore(root = defaultStateRoot()) {
   root = path.resolve(root);
   const lock = path.join(root, ".write-lock");
   const projectFile = (projectId) => path.join(root, "projects", `${id(projectId, "Project ID")}.json`);
+  const captureFile = (projectId) => path.join(root, "captures", `${id(projectId, "Project ID")}.jsonl`);
   const branchFile = (projectId, branch) => path.join(root, "branches", id(projectId, "Project ID"), `${branchKey(branch)}.jsonl`);
 
   async function init() {
-    await Promise.all(["projects", "branches", "briefs"].map((entry) => mkdir(path.join(root, entry), { recursive: true })));
+    await Promise.all(["projects", "branches", "briefs", "captures"].map((entry) => mkdir(path.join(root, entry), { recursive: true })));
     return root;
   }
 
@@ -157,6 +159,7 @@ export function createStore(root = defaultStateRoot()) {
     const target = await project(projectId);
     return locked(async () => {
       await rm(path.join(root, "branches", target.id), { recursive: true, force: true });
+      await rm(captureFile(target.id), { force: true });
       await rm(projectFile(target.id));
       return target;
     });
@@ -189,5 +192,22 @@ export function createStore(root = defaultStateRoot()) {
     return { prompt, output: path.join(root, "briefs", `${briefId}.out`) };
   }
 
-  return { root, init, projects, project, saveProject, updateProject, removeProject, log, append, writePrompt };
+  // The developer's captured messages for a project, oldest first. Appends
+  // aren't locked, so a torn line is skipped rather than failing every read.
+  async function captures(projectId) {
+    const parse = (line) => { try { return JSON.parse(line); } catch { return null; } };
+    try { return (await readFile(captureFile(projectId), "utf8")).split("\n").filter(Boolean).map(parse).filter(Boolean); }
+    catch (error) { if (error.code === "ENOENT") return []; throw error; }
+  }
+
+  // No lock: a prompt hook must not wait on one, and each capture is a single
+  // appended line that nothing reads back and rewrites.
+  async function capture(projectId, value) {
+    const entry = { at: new Date().toISOString(), ...value };
+    await mkdir(path.join(root, "captures"), { recursive: true });
+    await appendFile(captureFile(projectId), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    return entry;
+  }
+
+  return { root, init, projects, project, saveProject, updateProject, removeProject, log, append, writePrompt, captures, capture };
 }

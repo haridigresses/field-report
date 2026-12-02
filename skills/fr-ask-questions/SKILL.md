@@ -1,6 +1,6 @@
 ---
 name: fr-ask-questions
-description: Ask the smallest set of must-have multiple-choice questions, wait for answers, and confirm the interpretation before starting. Use in BRR step 1, or when the user asks you to clarify a request before starting. Not for every task.
+description: Ask the smallest set of must-have multiple-choice questions, wait for answers, and confirm the interpretation before starting. Use before writing a spec for a multi-PR plan, or when the user asks you to clarify a request before starting. Not for every task.
 ---
 
 <!-- Adapted from the ask-questions-if-underspecified skill published by Trail of Bits (https://github.com/trailofbits/skills), originally by @thsottiaux. Modified: reworded and condensed for Field Report. Licensed CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/); this file stays under that license. -->
@@ -31,6 +31,7 @@ If multiple reasonable interpretations exist, classify it as underspecified. Do 
 
 Ask 1–5 questions in the first pass. Prefer questions that eliminate whole branches of work.
 
+- Write the questions in your message, not through a question dialog or form tool, so the developer's answer is captured with their other messages.
 - Use numbered questions.
 - Prefer multiple-choice options (`a/b/c`) with a recommended default.
 - Include a fast path (`reply defaults`, or compact codes like `1a 2b 3c`).

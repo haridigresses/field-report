@@ -69,6 +69,6 @@ export function normalizeReview(input, brief) {
   for (const [key, value] of Object.entries(identity)) {
     if (next[key] != null && next[key] !== value) throw new Error(`Review ${key} ${JSON.stringify(next[key])} conflicts with brief ${brief.id} (${value})`);
   }
-  for (const field of ["findings", "unresolved", "questions"]) if (Object.hasOwn(next, field)) next[field] = stringList(next[field], field);
+  for (const field of ["findings", "unresolved", "questions", "resolved", "stillPresent"]) if (Object.hasOwn(next, field)) next[field] = stringList(next[field], field);
   return next;
 }

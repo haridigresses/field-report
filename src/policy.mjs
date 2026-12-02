@@ -1,4 +1,4 @@
-import { REVIEW_ROLES } from "./seats.mjs";
+import { OPTIONAL_ROLES, REVIEW_ROLES } from "./seats.mjs";
 
 const SCORE_KEYS = ["mergeReadiness", "structuralRisk", "implementationQuality", "evidenceConfidence", "outcomeConfidence"];
 
@@ -21,8 +21,19 @@ export function validateReview(input, brief) {
   const findings = strings(input.findings, "findings");
   const unresolved = strings(input.unresolved, "unresolved");
   const questions = strings(input.questions, "questions");
-  if (input.verdict === "NO_GO" && !(findings.length || unresolved.length)) throw new Error("NO_GO requires at least one finding or unresolved item");
-  if (input.verdict === "GO" && (findings.length || unresolved.length)) throw new Error("GO cannot carry findings or unresolved items");
+  // Every prior finding the brief delivered is accounted for, by ID, as
+  // resolved or still present, so a GO can't silently drop one.
+  const delivered = (brief.prior || []).map((finding) => finding.id);
+  const resolved = strings(input.resolved, "resolved");
+  const stillPresent = strings(input.stillPresent, "stillPresent");
+  const named = [...resolved, ...stillPresent];
+  const stray = named.find((id) => !delivered.includes(id));
+  if (stray) throw new Error(`Review accounts for ${stray}, which its brief didn't deliver${delivered.length ? ` (${delivered.join(", ")}); list bare IDs such as ${delivered[0]}` : ""}`);
+  if (new Set(named).size !== named.length) throw new Error("Review lists a prior finding as both resolved and still present, or twice");
+  const missed = delivered.filter((id) => !named.includes(id));
+  if (missed.length) throw new Error(`Review must account for every prior finding as resolved or stillPresent; missing ${missed.join(", ")}`);
+  if (input.verdict === "NO_GO" && !(findings.length || unresolved.length || stillPresent.length)) throw new Error("NO_GO requires at least one finding, unresolved item or still-present prior finding");
+  if (input.verdict === "GO" && (findings.length || unresolved.length || stillPresent.length)) throw new Error("GO cannot carry findings, unresolved items or still-present prior findings");
   if (!String(input.summary || "").trim()) throw new Error("Review requires a summary");
   for (const key of SCORE_KEYS) {
     const value = input.scores?.[key];
@@ -36,7 +47,7 @@ export function validateReview(input, brief) {
   return {
     type: "review", briefId: brief.id, kind: brief.kind, role: brief.role, model,
     head: brief.head, baseHead: brief.baseHead, ...(brief.tree ? { tree: brief.tree } : {}),
-    verdict: input.verdict, findings, unresolved, questions, summary: input.summary,
+    verdict: input.verdict, findings, unresolved, ...(delivered.length ? { resolved, stillPresent } : {}), questions, summary: input.summary,
     scores: Object.fromEntries(SCORE_KEYS.map((key) => [key, input.scores[key]])),
     simplerPath: input.simplerPath
   };
@@ -55,24 +66,38 @@ export function findingLedger(entries) {
   return ledger;
 }
 
-// A seat is decided by its reviewed commit nearest HEAD among HEAD and its
-// ancestors back to the merge base. On that head, any NO_GO finding the user
-// has not accepted blocks. A review of an earlier head carries forward.
+// A seat's outstanding findings, across every review it recorded on the
+// branch, whatever the history now holds: each review adds its new findings,
+// and a rerun drops the IDs it resolved. Still-present IDs stay.
+function outstanding(reviews, ledger) {
+  const open = new Map();
+  for (const review of reviews) {
+    for (const id of review.resolved || []) open.delete(id);
+    for (const finding of ledger.filter((item) => item.briefId === review.briefId)) open.set(finding.id, finding);
+  }
+  return [...open.values()];
+}
+
+// A seat's evidence is its reviewed commit nearest HEAD among HEAD and its
+// ancestors back to the merge base; a review of an earlier head carries
+// forward. Its findings are the branch's outstanding ones, so a rebase or
+// amend can't drop them, and any the developer hasn't accepted block. (A
+// reused branch name inherits them too, as "new work, new branch name"
+// expects.)
 export function seatStatus(entries, role, { target, ancestors, ledger = findingLedger(entries) }) {
   const heads = ancestors || new Map([[target.head, 0]]);
-  const mine = mrrReviews(entries).filter((review) => review.role === role && heads.has(review.head));
-  if (!mine.length) return { role, state: "missing", open: [], accepted: [] };
-  const head = mine.reduce((best, review) => (heads.get(review.head) < heads.get(best) ? review.head : best), mine[0].head);
-  const onHead = mine.filter((review) => review.head === head);
+  const all = mrrReviews(entries).filter((review) => review.role === role);
   const acceptance = new Map(entries.filter((entry) => entry.type === "accept").map((entry) => [entry.findingId, entry]));
   const open = [];
   const accepted = [];
-  for (const review of onHead.filter((item) => item.verdict === "NO_GO")) {
-    for (const finding of ledger.filter((item) => item.briefId === review.briefId)) {
-      if (acceptance.has(finding.id)) accepted.push({ ...finding, acceptance: acceptance.get(finding.id) });
-      else open.push(finding);
-    }
+  for (const finding of outstanding(all, ledger)) {
+    if (acceptance.has(finding.id)) accepted.push({ ...finding, acceptance: acceptance.get(finding.id) });
+    else open.push(finding);
   }
+  const mine = all.filter((review) => heads.has(review.head));
+  if (!mine.length) return { role, state: "missing", head: all.at(-1)?.head ?? null, open, accepted };
+  const head = mine.reduce((best, review) => (heads.get(review.head) < heads.get(best) ? review.head : best), mine[0].head);
+  const onHead = mine.filter((review) => review.head === head);
   return { role, state: open.length ? "blocked" : "satisfied", head, carried: head !== target.head, review: onHead.at(-1), open, accepted };
 }
 
@@ -88,15 +113,23 @@ export function assertSeatOpen(entries, role, head) {
 export function evaluateMrr({ target, entries, ancestors }) {
   const ledger = findingLedger(entries);
   const seats = Object.fromEntries(REVIEW_ROLES.map((role) => [role, seatStatus(entries, role, { target, ancestors, ledger })]));
+  // A seat that runs only when asked for counts once it has run: its NO_GO
+  // blocks like any other, but it never has to see HEAD.
+  for (const role of OPTIONAL_ROLES) {
+    const seat = seatStatus(entries, role, { target, ancestors, ledger });
+    if (seat.state !== "missing") seats[role] = { ...seat, optional: true };
+    else if (seat.open.length) seats[role] = { ...seat, state: "blocked", carried: true, optional: true };
+  }
   const reasons = [];
   const notes = [];
   for (const seat of Object.values(seats)) {
     const open = seat.open.map((finding) => `${finding.id}: ${finding.text}`).join(" | ");
-    if (seat.state === "missing") reasons.push(`missing ${seat.role} review`);
+    if (seat.state === "missing") reasons.push(`missing ${seat.role} review${open ? `; its open findings carry over: ${open}` : ""}`);
+    // Findings from a review that isn't the seat's evidence (rewritten away, or never seen by its GO).
+    else if (seat.state === "blocked" && seat.review?.verdict !== "NO_GO") reasons.push(`${seat.role} has open findings from an earlier review; rerun this seat to account for them, or record the user's acceptance (fr accept): ${open}`);
     else if (seat.state === "blocked" && seat.carried) reasons.push(`${seat.role} NO_GO at ${short(seat.head)}; rerun this seat after the fix: ${open}`);
     else if (seat.state === "blocked") reasons.push(`${seat.role} NO_GO on this head; fix on a new head and rerun this seat, or record the user's acceptance (fr accept): ${open}`);
     else {
-      if (seat.carried) notes.push(`${seat.role}: ${seat.review.verdict} at ${short(seat.head)} carried; ${short(seat.head)}..${short(target.head)} not reviewed by this seat`);
       for (const finding of seat.accepted) notes.push(`${seat.role} ${finding.id} accepted by ${finding.acceptance.actor}: ${finding.acceptance.reason}`);
     }
     // Unsettled product questions never block, but READY must not hide them.
@@ -105,11 +138,16 @@ export function evaluateMrr({ target, entries, ancestors }) {
   return { ready: reasons.length === 0, reasons, notes, seats };
 }
 
-// Agents act on the first word, so a READY that rests on carried reviews says so there.
-export function readyLabel(gate) {
-  if (!gate.ready) return "BLOCKED";
-  const carried = Object.values(gate.seats).filter((seat) => seat.carried).map((seat) => seat.role);
-  return carried.length ? `READY (carried; not reviewed on this HEAD by: ${carried.join(", ")}; rerun them before opening a pull request)` : "READY on this HEAD";
+// READY when every panel seat has reviewed HEAD, CARRIED when one relies on
+// an earlier commit's review, BLOCKED otherwise. The developer's skip of the
+// rerun, recorded for this HEAD, turns CARRIED into READY.
+// Carried seats are named even when the gate is BLOCKED, so CARRIED isn't a
+// surprise once the block is fixed.
+export function gateVerdict(gate, reasons, skip = null) {
+  const carried = Object.values(gate.seats).filter((seat) => seat.carried && !seat.optional && seat.state === "satisfied");
+  if (reasons.length) return { word: "BLOCKED", carried };
+  if (!carried.length) return { word: "READY", carried };
+  return { word: skip ? "READY" : "CARRIED", carried, skip };
 }
 
 export function openReasons({ checkout, target }) {
