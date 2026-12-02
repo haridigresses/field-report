@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -96,16 +95,14 @@ export async function diffInventory(target) {
 }
 
 // A fresh shallow clone of the target's branch at <dir>/repo, for first-use.
-// It refuses a clone whose HEAD isn't the reviewed head.
+// It refuses a clone whose HEAD isn't the target's head.
 export async function cloneHead(target, dir) {
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true });
   const repo = path.join(dir, "repo");
   await run("git", ["clone", "-q", "--depth", "1", "--single-branch", "--branch", target.branch, `file://${target.repoRoot}`, repo], dir, 120_000);
   // No way back: without an origin, nothing in the sandbox can push to the real repository.
   await run("git", ["remote", "remove", "origin"], repo);
   const head = await run("git", ["rev-parse", "HEAD"], repo);
-  if (head !== target.head) throw new Error(`The first-use clone is at ${head.slice(0, 12)}, not the reviewed head ${target.head.slice(0, 12)}`);
+  if (head !== target.head) throw new Error(`The first-use clone is at ${head.slice(0, 12)}, not HEAD ${target.head.slice(0, 12)}`);
   return dir;
 }
 

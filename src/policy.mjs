@@ -1,4 +1,4 @@
-import { OPTIONAL_ROLES, REVIEW_ROLES } from "./seats.mjs";
+import { REVIEW_ROLES } from "./seats.mjs";
 
 const SCORE_KEYS = ["mergeReadiness", "structuralRisk", "implementationQuality", "evidenceConfidence", "outcomeConfidence"];
 
@@ -110,12 +110,6 @@ export function assertSeatOpen(entries, role, head) {
 export function evaluateMrr({ target, entries }) {
   const ledger = findingLedger(entries);
   const seats = Object.fromEntries(REVIEW_ROLES.map((role) => [role, seatStatus(entries, role, { target, ledger })]));
-  // A seat that runs only when asked for counts once it has run: its NO_GO
-  // blocks like any other, but it never has to see HEAD.
-  for (const role of OPTIONAL_ROLES) {
-    const seat = seatStatus(entries, role, { target, ledger });
-    if (seat.state !== "missing" || seat.open.length) seats[role] = { ...seat, state: seat.open.length ? "blocked" : "satisfied", optional: true };
-  }
   const reasons = [];
   const notes = [];
   for (const seat of Object.values(seats)) {
@@ -125,7 +119,6 @@ export function evaluateMrr({ target, entries }) {
     else if (seat.state === "stale") reasons.push(`${seat.role} last reviewed ${short(seat.head)} (${seat.review.verdict}), not this HEAD${open ? `; open findings: ${open}` : ""}`);
     // Findings from a review that isn't the seat's evidence (rewritten away, or never seen by its GO).
     else if (seat.state === "blocked" && seat.review?.verdict !== "NO_GO") reasons.push(`${seat.role} has open findings from an earlier review; rerun this seat to account for them, or record the user's acceptance (fr accept): ${open}`);
-    else if (seat.state === "blocked" && seat.head !== target.head) reasons.push(`${seat.role} NO_GO at ${short(seat.head)}; rerun this seat after the fix: ${open}`);
     else if (seat.state === "blocked") reasons.push(`${seat.role} NO_GO on this head; fix on a new head and rerun this seat, or record the user's acceptance (fr accept): ${open}`);
     else {
       for (const finding of seat.accepted) notes.push(`${seat.role} ${finding.id} accepted by ${finding.acceptance.actor}: ${finding.acceptance.reason}`);

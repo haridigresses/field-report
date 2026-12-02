@@ -60,7 +60,7 @@ test("a launch command fills placeholders, quoting paths and leaving JSON braces
     assert.equal(command, `export FIELD_REPORT_REVIEW=1 && cd '/tmp/it'"'"'s here' && tool --model m --allow "Bash(git diff a b --)" --cfg '{"mcpServers":{}}' < '/s/p.md' > '/s/p.out'`);
     assert.equal(launchCommand("unknown", {}), null);
     useConfig({ schemaVersion: 2, models: { m: { launch: "cd {repo} && tool" }, s: { launch: "cd {sandbox} && tool" } }, seats: { correctness: ["m"], design: ["m"], intent: ["m"], "first-use": ["s"] } });
-    assert.throws(() => launchCommand("s", { repo: "/r" }), /s launches in a \{sandbox\}, which only a first-use brief has/);
+    assert.throws(() => launchCommand("s", { repo: "/r" }), /s launches in a \{sandbox\}, which only fr first-use gives/);
     assert.equal(launchCommand("s", { sandbox: "/state/sandboxes/b1" }), "export FIELD_REPORT_REVIEW=1 && cd '/state/sandboxes/b1' && tool");
     // The quoted path survives a real shell.
     assert.equal((await exec("sh", ["-c", `cd '/' && echo {repo}`.replace("{repo}", "'/tmp/it'\"'\"'s here'")])).stdout.trim(), "/tmp/it's here");

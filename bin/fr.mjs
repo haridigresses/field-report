@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { access, copyFile, readFile, realpath, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,7 @@ fr crr --record <file> [--brief <id>] [--model <id>]
 fr mrr [--seats <seat,...>] [--model <id>]
 fr mrr --record <file> [--brief <id>] [--model <id>]
 fr trr                                        a cold, unrecorded TRR brief and a launch command per seat's default model
+fr first-use                                  an unrecorded first-use prompt, a fresh clone of HEAD, and the default first-use model's launch command
 fr status                                     CRR and MRR for this branch
 fr gate open                                  READY or BLOCKED for MRR
 fr gate bots                                  MRR plus the PR's checks and review threads
@@ -39,7 +40,7 @@ fr ui [--port <n>]
 fr hook session-start                         SessionStart hook: one line in a registered repo, else {}
 fr hook prompt-submit <host>                  prompt-submit hook: keeps the developer's message in a registered repo
 
-Seats: ${REVIEW_ROLES.join(", ")} on every MRR; ${SEAT_ROLES.filter((role) => !REVIEW_ROLES.includes(role)).join(", ")} when asked for. Field Report prints launch commands; it does not run reviewers, open pull requests, or merge.`;
+Seats: ${REVIEW_ROLES.join(", ")} on every MRR. Field Report prints launch commands; it does not run reviewers, open pull requests, or merge.`;
 }
 
 // The flags each command takes: valued ones need a value, the rest take none.
@@ -201,15 +202,14 @@ function reviewPrompt(project, brief, { inventory, diff, spec, captures }) {
 }
 
 // First-use gets the repository at HEAD and nothing else.
-function firstUsePrompt(brief, sandbox) {
+function firstUsePrompt(head, sandbox) {
   return `${[
-    `Try out the project in ${sandbox}/repo, a fresh clone at commit ${brief.head}, as someone who has just come across it. You are the first-use reviewer${brief.model ? ` (${brief.model})` : ""} for brief ${brief.id}.`,
+    `Try out the project in ${sandbox}/repo, a fresh clone at commit ${head}, as someone who has just come across it.`,
     "Work out from the repository what it is for, then use it for that purpose the way a new user would: set it up, run it, and try its main job on a small sample you make yourself.",
     `Work only inside ${sandbox}; you may write anything there, including sample repositories or files. Use the repository's own build, not a copy of it that may already be installed on this machine. Don't use MCP servers or ask anyone for help; the repository is all you have.`,
     "Report where you got stuck, what you had to guess, and whether you would use it.",
-    "Findings are problems a user would hit: a step that fails, instructions that are wrong or missing, an error that doesn't say what to do. Each one blocks. Matters of taste belong in the summary. A GO with notes is valid.",
-    ...earlierFindings(brief),
-    RETURN_REVIEW(brief)
+    "Findings are problems a user would hit: a step that fails, instructions that are wrong or missing, an error that doesn't say what to do. List matters of taste separately.",
+    "Reply in prose."
   ].join("\n\n")}\n`;
 }
 
@@ -228,29 +228,18 @@ const same = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
 // Records a brief and writes its prompt. An unrecorded brief for the same
 // seat, target, model and earlier findings is reused with its prompt
 // rewritten, so briefing twice never leaves two open briefs to choose between.
-async function brief(project, target, { role, model, fields = {}, prompt, sandboxed = false }) {
+async function brief(project, target, { role, model, fields = {}, prompt }) {
   const entries = await store.log(project.id, target.branch);
   const recorded = new Set(entries.filter((entry) => entry.type === "review").map((entry) => entry.briefId));
   const newest = newestBriefs(entries);
   const open = entries.find((entry) => entry.type === "brief" && !recorded.has(entry.id) && !isVoid(entry, newest) && entry.kind === target.kind && entry.role === role && entry.head === target.head && entry.baseHead === target.baseHead && entry.tree === target.tree && (entry.model ?? null) === (model ?? null) && same(entry.prior, fields.prior) && same(entry.accepted, fields.accepted));
   const value = { type: "brief", id: open?.id || randomUUID().slice(0, 8), kind: target.kind, role, model, branch: target.branch, head: target.head, baseHead: target.baseHead, ...(target.tree ? { tree: target.tree } : {}), ...fields };
-  // First-use works in a fresh clone, removed when its review is recorded or
-  // its brief is void. A reused brief keeps its clone: a reviewer may be
-  // working in it.
-  const sandbox = !sandboxed ? null
-    : open?.sandbox && await access(open.sandbox).then(() => true, () => false) ? open.sandbox
-    : await cloneHead(target, path.join(store.root, "sandboxes", value.id));
   const notes = [];
-  const files = await store.writePrompt(value.id, await prompt(value, { sandbox, notes }));
-  const launch = model ? launchCommand(model, { ...files, repo: target.repoRoot, diff: inspectCommand(value), sandbox }) : null;
-  if (!open) {
-    await store.append(project.id, target.branch, { ...value, prompt: files.prompt, ...(sandbox ? { sandbox } : {}) });
-    // The seat's earlier open brief is void now; its sandbox clone can go.
-    const voided = entries.find((entry) => entry.type === "brief" && entry.kind === "mrr" && entry.role === role && entry.id === newest.get(role) && !recorded.has(entry.id));
-    if (voided?.sandbox) await rm(voided.sandbox, { recursive: true, force: true });
-  }
+  const files = await store.writePrompt(value.id, await prompt(value, { notes }));
+  const launch = model ? launchCommand(model, { ...files, repo: target.repoRoot, diff: inspectCommand(value) }) : null;
+  if (!open) await store.append(project.id, target.branch, { ...value, prompt: files.prompt });
   return [`${role}: brief ${value.id}${open ? " (already open; prompt refreshed)" : ""}${model ? `, model ${model}` : ""}`, `  prompt: ${files.prompt}`, `  output: ${files.output}`,
-    ...(sandbox ? [`  sandbox: ${sandbox}`] : []), ...notes, ...(launch ? [`  launch: ${launch}`] : [])];
+    ...notes, ...(launch ? [`  launch: ${launch}`] : [])];
 }
 
 // A review brief carries the diff unless it is too large.
@@ -294,9 +283,9 @@ async function mrr(flags) {
   const config = loadConfig();
   const entries = await store.log(project.id, target.branch);
   const chosen = flags.seats == null ? null : [...new Set(text(flags, "seats").split(",").map((role) => role.trim()).filter(Boolean))];
-  if (chosen && !chosen.length) throw new Error(`Specify --seats <seat,...>; seats are ${SEAT_ROLES.join(", ")}`);
+  if (chosen && !chosen.length) throw new Error(`Specify --seats <seat,...>; seats are ${REVIEW_ROLES.join(", ")}`);
   for (const role of chosen || []) {
-    if (!SEAT_ROLES.includes(role)) throw new Error(`Seats are ${SEAT_ROLES.join(", ")}`);
+    if (!REVIEW_ROLES.includes(role)) throw new Error(`Seats are ${REVIEW_ROLES.join(", ")}${role === "first-use" ? "; fr first-use runs first-use" : ""}`);
     if (!config.seats[role]) throw new Error(`seats.${role} lists no models in ${configSource()}`);
     assertSeatOpen(entries, role, target.head);
   }
@@ -314,14 +303,11 @@ async function mrr(flags) {
     const seated = seatStatus(entries, role, { target });
     const pick = ({ id, text: findingText }) => ({ id, text: findingText });
     const fields = { ...(seated.open.length ? { prior: seated.open.map(pick) } : {}), ...(seated.accepted.length ? { accepted: seated.accepted.map(pick) } : {}) };
-    const prompt = role === "first-use" ? (value, { sandbox }) => firstUsePrompt(value, sandbox)
-      : reviewBrief(project, target, { spec: ["design", "intent"].includes(role) ? spec : null, captures: role === "intent" ? captures : null });
-    lines.push(...await brief(project, target, { role, model: model || models[0], fields, prompt, sandboxed: role === "first-use" }));
+    const prompt = reviewBrief(project, target, { spec: ["design", "intent"].includes(role) ? spec : null, captures: role === "intent" ? captures : null });
+    lines.push(...await brief(project, target, { role, model: model || models[0], fields, prompt }));
     if (!model && models.length > 1) lines.push(`  other ${role} models, if this one cannot start: ${models.slice(1).join(", ")}`);
   }
-  lines.push(roles.includes("first-use")
-    ? "Run each launch command. A review seat's prompt file may instead go to a fresh subagent with no MCP servers, but run first-use only with its printed command: a subagent isn't contained. Then record each result: fr mrr --record <output> [--brief <id>]"
-    : "Run each launch command, or hand its prompt file to a fresh subagent with no MCP servers. Then record each result: fr mrr --record <output> [--brief <id>]");
+  lines.push("Run each launch command, or hand its prompt file to a fresh subagent with no MCP servers. Then record each result: fr mrr --record <output> [--brief <id>]");
   return lines;
 }
 
@@ -358,13 +344,27 @@ async function trr() {
   return lines;
 }
 
+// First-use is unrecorded: a fresh clone of HEAD in a temp folder the OS
+// clears, its prompt, and the default first-use model's launch command.
+async function firstUse() {
+  const { project, state } = await context();
+  const models = loadConfig().seats["first-use"];
+  if (!models) throw new Error(`seats.first-use lists no models in ${configSource()}`);
+  const sandbox = await cloneHead({ branch: state.branch, head: state.head, repoRoot: state.root }, await mkdtemp(path.join(os.tmpdir(), "fr-first-use-")));
+  const files = await store.writePrompt(`first-use-${randomUUID().slice(0, 8)}`, firstUsePrompt(state.head, sandbox));
+  return [`First-use of ${project.id} ${state.branch} at ${short(state.head)}, not recorded${state.dirty ? " (uncommitted changes aren't in the clone)" : ""}`,
+    `  sandbox: ${sandbox}`, `  prompt: ${files.prompt}`, `  output: ${files.output}`, `  launch: ${launchCommand(models[0], { ...files, sandbox })}`,
+    "Run the launch command as printed, never as a subagent, which isn't contained. Bring the findings to the developer; nothing is recorded."];
+}
+
 async function record(kind, flags) {
   const { project, state } = await context();
   const file = path.resolve(text(flags, "record", `Specify --record <reviewer output file>`));
   const parsed = parseEnvelope(await readFile(file, "utf8"));
   const entries = await store.log(project.id, state.branch);
   const recorded = new Set(entries.filter((entry) => entry.type === "review").map((entry) => entry.briefId));
-  const briefs = entries.filter((entry) => entry.type === "brief" && entry.kind === kind);
+  // First-use briefs from an older fr are ignored.
+  const briefs = entries.filter((entry) => entry.type === "brief" && entry.kind === kind && (kind === "crr" || REVIEW_ROLES.includes(entry.role)));
   const newest = newestBriefs(entries);
   const wanted = optional(flags, "brief") || (typeof parsed.briefId === "string" ? parsed.briefId : null);
   let found;
@@ -399,7 +399,6 @@ async function record(kind, flags) {
   // Keep the raw output beside the brief, so a reviewer's file in /tmp can go.
   const kept = found.prompt.replace(/\.md$/, ".out");
   if (await realpath(file) !== await realpath(kept).catch(() => null)) await copyFile(file, kept);
-  if (found.sandbox) await rm(found.sandbox, { recursive: true, force: true });
   return [`Recorded ${entry.role} ${entry.verdict} by ${entry.model || "unspecified"} for ${short(entry.tree || entry.head)}.${entry.findingIds.length ? ` Finding IDs: ${entry.findingIds.join(", ")}.` : ""}${entry.stillPresent?.length ? ` Still present: ${entry.stillPresent.join(", ")}.` : ""}${entry.resolved?.length ? ` Resolved: ${entry.resolved.join(", ")}.` : ""}`];
 }
 
@@ -560,6 +559,7 @@ async function main() {
   else if (command === "crr") lines = flags.record != null ? await record("crr", flags) : await crr(flags);
   else if (command === "mrr") lines = flags.record != null ? await record("mrr", flags) : await mrr(flags);
   else if (command === "trr") lines = await trr();
+  else if (command === "first-use") lines = await firstUse();
   else if (command === "status") lines = await status();
   else if (command === "gate") lines = await gate(positional[0]);
   else if (command === "accept") {
@@ -576,7 +576,7 @@ async function main() {
   else if (command === "seats") {
     const config = loadConfig();
     lines = [`Config: ${configSource()}`];
-    for (const role of SEAT_ROLES.filter((item) => config.seats[item])) lines.push(`${role}${REVIEW_ROLES.includes(role) ? "" : " (when asked for)"}: ${config.seats[role].map((id, index) => `${id}${index === 0 ? " (default)" : ""}`).join(", ")}`);
+    for (const role of SEAT_ROLES.filter((item) => config.seats[item])) lines.push(`${role}${REVIEW_ROLES.includes(role) ? "" : " (fr first-use)"}: ${config.seats[role].map((id, index) => `${id}${index === 0 ? " (default)" : ""}`).join(", ")}`);
     const unseated = Object.keys(config.models).filter((id) => !Object.values(config.seats).some((ids) => ids.includes(id)));
     if (unseated.length) lines.push(`also configured (CRR, or add to a seat): ${unseated.join(", ")}`);
   } else if (command === "doctor") {

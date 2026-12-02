@@ -1,7 +1,7 @@
 import "./seats-config.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
-import { access, appendFile, chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -136,7 +136,7 @@ test("MRR briefs the three seats: design gets the spec, intent the spec and the 
   await writeFile(path.join(ctx.root, "prs.json"), JSON.stringify([{ number: 7, body: "## Problem\nThe README is stale.\n\n## Proposed solution\nSay feature." }]));
   const output = await fr(["mrr"], ctx.repo, ctx.state);
   const ids = briefIds(output);
-  assert.deepEqual(Object.keys(ids), ["correctness", "design", "intent"], "first-use runs only when asked for");
+  assert.deepEqual(Object.keys(ids), ["correctness", "design", "intent"], "first-use isn't an MRR seat");
   assert.match(output, /^Spec: the description of pull request #7\.$/m);
   assert.equal((output.match(/^  launch: /gm) || []).length, 3);
   assert.match(output, new RegExp(`launch: export FIELD_REPORT_REVIEW=1 && cd '[^']+' && claude --print .*--allowedTools "Read,Grep,Glob,Bash\\(git diff [^"]*\\)" .* < '[^']+${ids.intent}\\.md' > '[^']+${ids.intent}\\.out'`));
@@ -157,7 +157,8 @@ test("MRR briefs the three seats: design gets the spec, intent the spec and the 
   assert.doesNotMatch(correctness, /spec \(PR description\)|The developer wrote/);
   assert.match(await frFails(["mrr", "--model", "x"], ctx.repo, ctx.state), /name only that seat with --seats <seat>/);
   assert.match(await frFails(["mrr", "--seats", "design", "--model", "not-listed"], ctx.repo, ctx.state), /not a design model/);
-  assert.match(await frFails(["mrr", "--seats", "review"], ctx.repo, ctx.state), /Seats are correctness, design, intent, first-use/);
+  assert.match(await frFails(["mrr", "--seats", "review"], ctx.repo, ctx.state), /Seats are correctness, design, intent$/m);
+  assert.match(await frFails(["mrr", "--seats", "first-use"], ctx.repo, ctx.state), /Seats are correctness, design, intent; fr first-use runs first-use/);
 });
 
 test("intent gets this branch's messages first, then other branches' by recency, and says when some were left out", async () => {
@@ -195,36 +196,24 @@ test("without a pull request, or when gh fails, the briefs say there is no spec"
   assert.doesNotMatch(await fr(["mrr", "--seats", "correctness"], ctx.repo, ctx.state, { FAKE_GH_FAIL: "1" }), /Warning/, "correctness doesn't read the spec");
 });
 
-test("first-use runs only when asked for, in a sandbox clone, and its NO_GO blocks until fixed or accepted", async () => {
+test("fr first-use clones HEAD into a temp folder, writes its prompt and launch command, and records nothing", async () => {
   const ctx = await fixture();
   const head = await feature(ctx);
-  const ids = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
-  for (const role of ["correctness", "design", "intent"]) await recordMrr(ctx, ids[role], envelope());
-  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /gate at \w+: READY$/m, "the panel is three seats");
-  const output = await fr(["mrr", "--seats", "first-use"], ctx.repo, ctx.state);
-  const id = briefIds(output)["first-use"];
+  const output = await fr(["first-use"], ctx.repo, ctx.state);
+  assert.match(output, /^First-use of sample feature at \w+, not recorded$/m);
   const sandbox = output.match(/^  sandbox: (.+)$/m)[1];
+  assert.ok(sandbox.startsWith(os.tmpdir()), "the clone is in the OS temp folder");
+  assert.ok(!sandbox.startsWith(ctx.state), "outside Field Report's state");
   assert.equal((await git(["rev-parse", "HEAD"], path.join(sandbox, "repo"))).stdout.trim(), head, "a fresh clone of HEAD");
   assert.equal((await git(["remote"], path.join(sandbox, "repo"))).stdout.trim(), "", "the clone has no origin to push to");
-  assert.match(output, new RegExp(`launch: export FIELD_REPORT_REVIEW=1 && cd '${sandbox}' && claude --print --permission-mode acceptEdits`));
-  assert.match(output, /run first-use only with its printed command/);
-  // Briefing again reuses the open brief and leaves its sandbox alone.
-  await writeFile(path.join(sandbox, "work-in-progress.txt"), "reviewer was here\n");
-  const again = await fr(["mrr", "--seats", "first-use"], ctx.repo, ctx.state);
-  assert.equal(again.match(/^  sandbox: (.+)$/m)[1], sandbox);
-  assert.equal(await readFile(path.join(sandbox, "work-in-progress.txt"), "utf8"), "reviewer was here\n");
-  const prompt = await readFile(path.join(ctx.state, "briefs", `${id}.md`), "utf8");
+  assert.match(output, new RegExp(`launch: export FIELD_REPORT_REVIEW=1 && cd '${sandbox}' && claude --print --permission-mode acceptEdits`), "the default first-use model");
+  assert.match(output, /never as a subagent/);
+  const prompt = await readFile(output.match(/^  prompt: (.+)$/m)[1], "utf8");
   assert.match(prompt, /Use the repository's own build/);
-  assert.doesNotMatch(prompt, /```diff|spec/, "first-use gets only the repository");
-  await recordMrr(ctx, id, envelope("NO_GO", { findings: ["Install step fails"] }));
-  await assert.rejects(access(sandbox), "the sandbox goes once the review is recorded");
-  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /BLOCKED\n- first-use NO_GO on this head.*F1: Install step fails/);
-  await commit(ctx.repo, "fix.txt", "fix\n", "Fix install");
-  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /first-use NO_GO at \w+; rerun this seat after the fix: F1: Install step fails/);
-  await fr(["accept", "--finding", "F1", "--reason", "Docs only", "--actor", "dev"], ctx.repo, ctx.state);
-  const stale = await frFails(["gate", "open"], ctx.repo, ctx.state);
-  assert.match(stale, /BLOCKED\n- correctness last reviewed \w+ \(GO\), not this HEAD\n- design last reviewed \w+ \(GO\), not this HEAD\n- intent last reviewed \w+ \(GO\), not this HEAD\n/, "first-use never needs a rerun");
-  assert.match(stale, /first-use F1 accepted by dev: Docs only/);
+  assert.match(prompt, /Reply in prose\.\n$/);
+  assert.doesNotMatch(prompt, /```diff|spec|briefId/, "first-use gets only the repository");
+  assert.notEqual((await fr(["first-use"], ctx.repo, ctx.state)).match(/^  sandbox: (.+)$/m)[1], sandbox, "each run gets a fresh clone");
+  assert.doesNotMatch(await readFile(path.join(ctx.state, "branches", "sample", "feature.jsonl"), "utf8").catch(() => ""), /first-use/);
 });
 
 test("recording settles a seat once per head; a user's acceptance or a newer head clears a NO_GO", async () => {
@@ -299,10 +288,6 @@ test("an older open brief for a seat is void once the seat is briefed again", as
   const fallback = briefIds(await fr(["mrr", "--seats", "intent", "--model", "claude-fable-5-1"], ctx.repo, ctx.state)).intent;
   assert.notEqual(first, fallback);
   assert.notEqual(briefIds(await fr(["mrr", "--seats", "intent"], ctx.repo, ctx.state)).intent, first, "a void brief isn't reused");
-  const sandboxOf = (output) => output.match(/^  sandbox: (.+)$/m)[1];
-  const oldSandbox = sandboxOf(await fr(["mrr", "--seats", "first-use"], ctx.repo, ctx.state));
-  await fr(["mrr", "--seats", "first-use", "--model", "gpt-6-astra-sandbox"], ctx.repo, ctx.state);
-  await assert.rejects(access(oldSandbox), "a void first-use brief's clone goes");
 });
 
 async function writeOut(ctx, value) {
@@ -444,20 +429,19 @@ test("fr trr writes a cold brief, the rubric and the diff only, with a launch co
   assert.doesNotMatch(await readFile(path.join(ctx.state, "branches", "sample", "feature.jsonl"), "utf8").catch(() => ""), /trr/);
 });
 
-test("an open first-use NO_GO survives a rebase until a later first-use GO or an acceptance", async () => {
+test("first-use briefs and reviews an older fr recorded are ignored", async () => {
   const ctx = await fixture();
-  await feature(ctx);
-  const firstUse = briefIds(await fr(["mrr", "--seats", "first-use"], ctx.repo, ctx.state))["first-use"];
-  await recordMrr(ctx, firstUse, envelope("NO_GO", { findings: ["Install fails"] }));
-  // Rewrite the reviewed commit without fixing it, then review the panel at the new HEAD.
-  await git(["commit", "-q", "--amend", "-m", "Add the feature, reworded"], ctx.repo);
+  const head = await feature(ctx);
   const ids = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
   for (const role of ["correctness", "design", "intent"]) await recordMrr(ctx, ids[role], envelope());
-  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /BLOCKED\n- first-use NO_GO at \w+; rerun this seat after the fix: F1: Install fails/);
-  const rerun = briefIds(await fr(["mrr", "--seats", "first-use"], ctx.repo, ctx.state))["first-use"];
-  assert.match(await readFile(path.join(ctx.state, "briefs", `${rerun}.md`), "utf8"), /- F1: Install fails/, "the rerun must account for F1");
-  assert.match(await recordMrr(ctx, rerun, envelope("GO", { resolved: ["F1"] })), /Resolved: F1\./);
+  const base = (await git(["merge-base", "origin/main", "HEAD"], ctx.repo)).stdout.trim();
+  const old = { kind: "mrr", role: "first-use", model: "claude-opus-5-5-sandbox", branch: "feature", head, baseHead: base };
+  await appendFile(path.join(ctx.state, "branches", "sample", "feature.jsonl"), [
+    { type: "brief", id: "oldfu001", ...old, prompt: "/nowhere.md" },
+    { type: "review", briefId: "oldfu002", ...old, verdict: "NO_GO", findings: ["Install fails"], unresolved: [], questions: [], summary: "x", scores: {}, simplerPath: "x", findingIds: ["F1"] }
+  ].map((entry) => `${JSON.stringify(entry)}\n`).join(""));
   assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /gate at \w+: READY$/m);
+  assert.match(await frFails(["mrr", "--record", await writeOut(ctx, envelope()), "--brief", "oldfu001"], ctx.repo, ctx.state), /No mrr brief oldfu001/);
 });
 
 test("a required seat's open finding survives a rebase: the rerun must account for it", async () => {

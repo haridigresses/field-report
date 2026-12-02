@@ -123,7 +123,7 @@ function draft() {
   return {
     schemaVersion: 2,
     models: Object.fromEntries(models.map((model) => [model.id.trim(), { launch: model.launch.trim() }])),
-    // A seat with no models is left out; only an optional seat may be.
+    // A seat with no models is left out; only first-use may be.
     seats: Object.fromEntries(roles.filter((role) => seats[role].length).map((role) => [role, seats[role].map((id) => id.trim())]))
   };
 }

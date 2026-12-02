@@ -35,7 +35,7 @@ Once the first commit is pushed, open a draft pull request yourself, with the sp
 
 A brief holds only fixed rubric text, the diff, the spec and the developer's captured messages, plus, on a rerun, the seat's own earlier findings. Correctness gets neither the spec nor the messages; design gets the spec; intent gets both. `fr mrr` names the pull request it read the spec from. With no open pull request, or one with no description, the briefs say there is no spec; if `gh` fails, `fr` also warns.
 
-**First-use** is a fourth seat that runs only when the developer asks for it: `fr mrr --seats first-use`. It tries the project at HEAD for its purpose in a sandbox clone, and reports where a new user would get stuck. Once it has run, its NO_GO blocks like any other until it's fixed or accepted; it never needs a rerun just because HEAD moved.
+**First-use** isn't part of MRR. Run it only when the developer asks: `fr first-use`. It tries the project at HEAD for its purpose in a fresh clone, and reports where a new user would get stuck. Nothing is recorded and the gate doesn't see it. Bring its findings to the developer, then fix them or leave them as the developer decides.
 
 `fr mrr --seats <seat,...>` runs any subset, such as one seat after a fix.
 
@@ -59,7 +59,7 @@ Before the pull request is marked ready, rerun stale seats without asking: `fr m
 
 Each brief prints a prompt file, an output path, and, for a configured model, a launch command. Review prompts carry the diff itself, so reviewers don't need git; only a diff over about 300 KB is left out, in which case `fr` says so and the prompt gives the `git diff` command instead. Run the launch command as printed. Or hand the prompt file to a fresh subagent of your own host with no MCP servers and none of this conversation. For CRR any model will do. For MRR a subagent fills the seat only if it runs a model listed for that seat (`fr seats`); otherwise use the launch command.
 
-First-use is different: its brief comes with a sandbox folder holding a fresh clone of HEAD, and its launch command lets the model write only inside that folder. Run it with the printed command, never a subagent of your own, which would run with your permissions. `fr` removes the folder once the review is recorded.
+First-use is different: `fr first-use` clones HEAD into a fresh temporary folder, and its launch command lets the model write only inside that folder. Run it with the printed command, never a subagent of your own, which would run with your permissions. The folder is left for the OS to clear.
 
 Record the raw output with `fr crr --record <file>` or `fr mrr --record <file>`, adding `--model <id>` when the model that ran isn't the one the brief named; Field Report records the model that ran and refuses an MRR model the seat doesn't list. Pass `--brief <id>` when several briefs are open; Field Report otherwise finds the open brief for this branch and HEAD.
 

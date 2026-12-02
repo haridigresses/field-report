@@ -20,7 +20,7 @@ MRR's three seats each ask a different question:
 - **design:** the TRR questions, asked of the diff against the spec (PR description): is anything overbuilt or assumed, and is this the simplest shape?
 - **intent:** whether the diff does what the spec and the developer's own messages ask, and only that.
 
-A fourth seat, **first-use**, runs only when the developer asks for it. It tries the project at HEAD for its purpose in a sandbox clone and reports where a new user would get stuck.
+**First-use** isn't an MRR seat. When the developer asks, `fr first-use` clones HEAD into a fresh temporary folder and prints the launch command for the default first-use model, which tries the project for its purpose and reports where a new user would get stuck. Nothing is recorded; the agent brings the findings to the developer.
 
 A reviewer returns GO or NO_GO, with findings, open questions and scores. In MRR, a NO_GO finding blocks until it's fixed and that seat reviews the fixed commit, or until the developer accepts it. A seat that reviews again accounts for each of its earlier findings by ID, so a GO can't silently drop one. A CRR NO_GO blocks nothing: it's feedback for the commit, and only MRR decides READY.
 
@@ -97,7 +97,7 @@ fr mrr --record <output> --brief <id>
 fr gate open                                # READY or BLOCKED, and why
 
 fr accept --finding F2 --reason "Unlikely and fails safe" --actor <developer's name>
-fr mrr --seats first-use                    # only when the developer asks for it
+fr first-use                                # only when the developer asks for it; not recorded
 fr trr                                      # a cold TRR, when the developer asks
 fr gate bots                                # once the pull request is ready
 ```
@@ -127,14 +127,14 @@ The config lists each reviewer model with the shell command that launches it. Ea
 }
 ```
 
-`first-use` may be left out. Its models' commands use `{sandbox}` and nothing else from the checkout; review seats' commands may not use `{sandbox}`.
+`first-use` may be left out; `fr first-use` uses its first model. Its models' commands use `{sandbox}` and nothing else from the checkout; review seats' commands may not use `{sandbox}`.
 
 Field Report fills in these placeholders:
 
 - `{prompt}`, `{output}` and `{repo}`, shell-quoted;
 - `{model}`;
 - `{diff}`, the read-only `git diff` command. A reviewer needs it only when a diff is too large (over about 300 KB) to put in the brief;
-- `{sandbox}`, shell-quoted, for first-use only: a temporary folder holding a fresh clone of HEAD, removed once the review is recorded.
+- `{sandbox}`, shell-quoted, for first-use only: a fresh temporary folder holding a clone of HEAD in its `repo` folder, left for the OS to clear.
 
 Every printed command starts with `export FIELD_REPORT_REVIEW=1`, so a reviewer CLI's own Field Report hooks stay silent and don't capture the brief as the developer's words.
 
