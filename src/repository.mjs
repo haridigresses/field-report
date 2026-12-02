@@ -21,6 +21,21 @@ export async function branchAt(cwd) {
   catch { return null; }
 }
 
+// owner/repo, lowercased, from a GitHub remote URL (HTTPS or SSH), or null.
+export function githubSlug(url) {
+  const match = /^(?:https:\/\/|ssh:\/\/git@|git@)github\.com[/:]([^/]+\/[^/]+?)(?:\.git)?\/?$/i.exec(url.trim());
+  return match ? match[1].toLowerCase() : null;
+}
+
+// A checkout's root and the GitHub repository its origin points at, or null.
+export async function cloneOf(cwd) {
+  try {
+    const [root, url] = await Promise.all([run("git", ["rev-parse", "--show-toplevel"], cwd, 10_000), run("git", ["remote", "get-url", "origin"], cwd, 10_000)]);
+    const slug = githubSlug(url);
+    return slug ? { root, slug } : null;
+  } catch { return null; }
+}
+
 // The registered project whose repository contains cwd, or null.
 export async function projectFor(projects, cwd) {
   const current = await gitCommonDir(cwd);

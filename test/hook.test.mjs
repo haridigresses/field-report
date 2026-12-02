@@ -1,11 +1,12 @@
 import "./seats-config.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
+import { githubSlug } from "../src/repository.mjs";
 
 const exec = promisify(execFile);
 const cli = path.resolve("bin/fr.mjs");
@@ -94,4 +95,28 @@ test("the prompt-submit hook keeps the developer's words in a registered repo, a
 test("hooks run from a reviewer launch stay silent", () => {
   const result = spawnSync(process.execPath, [cli, "hook", "session-start"], { cwd: process.cwd(), env: { ...process.env, FIELD_REPORT_REVIEW: "1" }, input: "{}", encoding: "utf8" });
   assert.deepEqual([result.status, result.stdout], [0, "{}\n"]);
+});
+
+test("an unregistered clone of a registered GitHub repository gets a notice, not silence", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "fr-hook-clone-"));
+  const repo = path.join(root, "repo"), release = path.join(root, "release"), clone = path.join(root, "second clone"), other = path.join(root, "other"), state = path.join(root, "state");
+  for (const dir of [repo, release, clone, other]) await exec("git", ["init", "-q", "-b", "main", dir]);
+  for (const dir of [repo, release]) await exec("git", ["remote", "add", "origin", "https://github.com/Acme/Widget.git"], { cwd: dir });
+  await exec("git", ["remote", "add", "origin", "git@github.com:acme/widget.git"], { cwd: clone });
+  await exec("git", ["remote", "add", "origin", "https://github.com/acme/other.git"], { cwd: other });
+  const env = { ...process.env, FIELD_REPORT_STATE_ROOT: state };
+  for (const [id, dir, base] of [["widget", repo, "main"], ["widget-release", release, "release"]]) await exec(process.execPath, [cli, "project", "add", id, "--repo", dir, "--github", "Acme/Widget", "--base", base], { env });
+  const hook = (cwd) => JSON.parse(spawnSync(process.execPath, [cli, "hook", "session-start"], { cwd, env, input: "{}", encoding: "utf8" }).stdout);
+
+  const line = hook(clone).hookSpecificOutput.additionalContext;
+  assert.match(line, /^Field Report is used for acme\/widget \(.+\), but this clone isn't registered, so it is off here\. Ask the developer/);
+  for (const project of ["widget, base main", "widget-release, base release"]) assert.ok(line.includes(project), project);
+  assert.ok(line.endsWith(`fr project add <id> --repo '${await realpath(clone)}' --github acme/widget --base <base>`), line);
+  assert.match(hook(repo).hookSpecificOutput.additionalContext, /^Field Report is active for widget/, "a registered checkout is unchanged");
+  assert.deepEqual(hook(other), {}, "an unrelated repository stays silent");
+});
+
+test("GitHub remotes parse from HTTPS and SSH, case-insensitively", () => {
+  for (const url of ["https://github.com/Acme/Widget.git", "https://github.com/acme/widget", "git@github.com:ACME/widget.git", "ssh://git@github.com/acme/widget.git"]) assert.equal(githubSlug(url), "acme/widget", url);
+  for (const url of ["https://gitlab.com/acme/widget.git", "", "/srv/git/widget.git"]) assert.equal(githubSlug(url), null, url);
 });
