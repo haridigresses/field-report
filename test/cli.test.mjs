@@ -200,7 +200,7 @@ test("first-use runs only when asked for, in a sandbox clone, and its NO_GO bloc
   const head = await feature(ctx);
   const ids = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
   for (const role of ["correctness", "design", "intent"]) await recordMrr(ctx, ids[role], envelope());
-  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY on this HEAD/, "the panel is three seats");
+  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /gate at \w+: READY$/m, "the panel is three seats");
   const output = await fr(["mrr", "--seats", "first-use"], ctx.repo, ctx.state);
   const id = briefIds(output)["first-use"];
   const sandbox = output.match(/^  sandbox: (.+)$/m)[1];
@@ -222,9 +222,9 @@ test("first-use runs only when asked for, in a sandbox clone, and its NO_GO bloc
   await commit(ctx.repo, "fix.txt", "fix\n", "Fix install");
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /first-use NO_GO at \w+; rerun this seat after the fix: F1: Install step fails/);
   await fr(["accept", "--finding", "F1", "--reason", "Docs only", "--actor", "dev"], ctx.repo, ctx.state);
-  const carried = await frFails(["gate", "open"], ctx.repo, ctx.state);
-  assert.match(carried, /CARRIED: correctness reviewed \w+, 1 line changed since; design reviewed \w+, 1 line changed since; intent reviewed \w+, 1 line changed since\./, "first-use never needs a rerun");
-  assert.match(carried, /first-use F1 accepted by dev: Docs only/);
+  const stale = await frFails(["gate", "open"], ctx.repo, ctx.state);
+  assert.match(stale, /BLOCKED\n- correctness last reviewed \w+ \(GO\), not this HEAD\n- design last reviewed \w+ \(GO\), not this HEAD\n- intent last reviewed \w+ \(GO\), not this HEAD\n/, "first-use never needs a rerun");
+  assert.match(stale, /first-use F1 accepted by dev: Docs only/);
 });
 
 test("recording settles a seat once per head; a user's acceptance or a newer head clears a NO_GO", async () => {
@@ -246,32 +246,24 @@ test("recording settles a seat once per head; a user's acceptance or a newer hea
   assert.match(await frFails(["accept", "--finding", "F9", "--reason", "x", "--actor", "user"], ctx.repo, ctx.state), /Unknown MRR finding/);
   await fr(["accept", "--finding", "F1", "--reason", "Fails safe", "--actor", "user"], ctx.repo, ctx.state);
   const ready = await fr(["gate", "open"], ctx.repo, ctx.state);
-  assert.match(ready, /READY on this HEAD/);
+  assert.match(ready, /gate at \w+: READY$/m);
   assert.equal(JSON.parse(await readFile(path.join(ctx.state, "briefs", `${ids.intent}.out`), "utf8")).findings[0], "Unlikely edge", "the raw output is kept beside the brief");
   assert.doesNotMatch(await readFile(path.join(ctx.state, "branches", "sample", "feature.jsonl"), "utf8"), /sourceText/);
   assert.match(ready, /intent F1 accepted by user: Fails safe/);
 
-  // A newer commit carries the GOs; a rerun lists the accepted finding as settled.
+  // A newer commit needs every seat again; a rerun lists the accepted finding as settled.
   await commit(ctx.repo, "next.txt", "next\n", "Follow-up");
   const rerun = briefIds(await fr(["mrr", "--seats", "intent"], ctx.repo, ctx.state)).intent;
   assert.match(await readFile(path.join(ctx.state, "briefs", `${rerun}.md`), "utf8"), /that the developer accepted\. They are accepted; don't re-raise them:\n- F1: Unlikely edge/);
-  const carried = await frFails(["gate", "open"], ctx.repo, ctx.state);
-  assert.match(carried, /open gate at \w+: CARRIED: correctness reviewed \w+, 1 line changed since;.*Rerun those seats, or record the developer's decision to skip with fr skip --actor <name>/);
-  assert.match(await fr(["status"], ctx.repo, ctx.state), /^MRR: CARRIED: correctness/m);
-  assert.match(await frFails(["skip"], ctx.repo, ctx.state), /Specify --actor/);
-  assert.match(await fr(["skip", "--actor", "dev"], ctx.repo, ctx.state), /Recorded dev's skip of the rerun for \w+ \(correctness reviewed \w+, 1 line changed since; design/);
-  const skip = (await readFile(path.join(ctx.state, "branches", "sample", "feature.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line)).find((entry) => entry.type === "skip");
-  assert.deepEqual([skip.actor, skip.carried.map((seat) => [seat.role, seat.linesChanged])], ["dev", [["correctness", 1], ["design", 1], ["intent", 1]]]);
-  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY \(rerun skipped by dev for this HEAD; correctness reviewed \w+, 1 line changed since/);
-  await writeFile(path.join(ctx.repo, "scratch.txt"), "x\n");
-  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /- carried, rerun skipped by dev for this HEAD: correctness/, "a block after a skip doesn't ask for the skipped rerun");
-  const { rm } = await import("node:fs/promises");
-  await rm(path.join(ctx.repo, "scratch.txt"));
-  assert.match(await frFails(["skip", "--actor", "dev"], ctx.repo, ctx.state), /The gate is READY at \w+; a skip applies only when it is CARRIED/);
-  await commit(ctx.repo, "later.txt", "a\nb\n", "Later");
-  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /CARRIED: correctness reviewed \w+, 3 lines changed since/, "the skip was for that HEAD only");
+  const stale = await frFails(["gate", "open"], ctx.repo, ctx.state);
+  assert.match(stale, /open gate at \w+: BLOCKED\n- correctness last reviewed \w+ \(GO\), not this HEAD\n- design last reviewed \w+ \(GO\), not this HEAD\n- intent last reviewed \w+ \(NO_GO\), not this HEAD\n/);
+  assert.match(await fr(["status"], ctx.repo, ctx.state), /^MRR: BLOCKED\n- correctness last reviewed/m);
+  assert.match(await frFails(["skip"], ctx.repo, ctx.state), /Unknown command: skip/);
+  // A skip an older fr recorded stays in the log, unread.
+  await appendFile(path.join(ctx.state, "branches", "sample", "feature.jsonl"), `${JSON.stringify({ type: "skip", head: (await git(["rev-parse", "HEAD"], ctx.repo)).stdout.trim(), actor: "dev", carried: [] })}\n`);
+  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /BLOCKED\n- correctness last reviewed/);
   await writeFile(path.join(ctx.repo, "dirty.txt"), "x\n");
-  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /BLOCKED\n- checkout has uncommitted changes/);
+  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /\n- checkout has uncommitted changes/);
 });
 
 test("a seat rerun after a fix verifies that seat's own open findings", async () => {
@@ -282,8 +274,8 @@ test("a seat rerun after a fix verifies that seat's own open findings", async ()
   for (const role of ["design", "intent"]) await recordMrr(ctx, ids[role], envelope());
   await commit(ctx.repo, "fix.txt", "fix\n", "Fix the bug");
   const blocked = await frFails(["gate", "open"], ctx.repo, ctx.state);
-  assert.match(blocked, /correctness NO_GO at \w+; rerun this seat after the fix: F1: Real bug/);
-  assert.match(blocked, /- carried, to rerun once unblocked: design reviewed \w+, 1 line changed since; intent reviewed \w+, 1 line changed since/, "a block still names the carried seats");
+  assert.match(blocked, /correctness last reviewed \w+ \(NO_GO\), not this HEAD; open findings: F1: Real bug/);
+  assert.match(blocked, /- design last reviewed \w+ \(GO\), not this HEAD\n- intent last reviewed \w+ \(GO\), not this HEAD/);
   const rerun = briefIds(await fr(["mrr", "--seats", "correctness"], ctx.repo, ctx.state));
   const prompt = await readFile(path.join(ctx.state, "briefs", `${rerun.correctness}.md`), "utf8");
   assert.match(prompt, /open findings from an earlier head\. Account for every one by its ID[\s\S]*- F1: Real bug/);
@@ -319,12 +311,12 @@ async function writeOut(ctx, value) {
   return file;
 }
 
-test("review state is keyed to the branch, and a reused branch name gets no carried reviews after a merge", async () => {
+test("review state is keyed to the branch, and a reused branch name's old reviews don't count after a merge", async () => {
   const ctx = await fixture();
   await feature(ctx);
   const ids = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
   for (const role of ["correctness", "design", "intent"]) await recordMrr(ctx, ids[role], envelope());
-  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY on this HEAD/);
+  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /gate at \w+: READY$/m);
   await git(["checkout", "-q", "-b", "other", "main"], ctx.repo);
   await commit(ctx.repo, "other.txt", "other\n", "Other work");
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /missing correctness review/);
@@ -337,7 +329,7 @@ test("review state is keyed to the branch, and a reused branch name gets no carr
   await git(["branch", "-q", "-D", "feature"], ctx.repo);
   await git(["checkout", "-q", "-b", "feature"], ctx.repo);
   await commit(ctx.repo, "again.txt", "again\n", "New work on a reused name");
-  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /missing correctness review/);
+  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /correctness last reviewed \w+ \(GO\), not this HEAD/);
 });
 
 test("flags are checked: unknown ones, --flag=value, and a missing value are errors", async () => {
@@ -429,7 +421,7 @@ test("gate open notes a missing CRR without blocking, old decisions are ignored,
   assert.doesNotMatch(await fr(["status"], ctx.repo, ctx.state), /Keep it small|Decisions/);
   for (const role of ["correctness", "design", "intent"]) await recordMrr(ctx, ids[role], envelope());
   const open = await fr(["gate", "open"], ctx.repo, ctx.state);
-  assert.match(open, /READY on this HEAD/);
+  assert.match(open, /gate at \w+: READY$/m);
   assert.match(open, /- no CRR recorded on this branch \(this does not block\)/);
   await git(["remote", "remove", "origin"], ctx.repo);
   assert.match(await frFails(["mrr"], ctx.repo, ctx.state), /fr: MRR needs origin\/main to compare against: add an origin remote and run git fetch$/m);
@@ -461,11 +453,11 @@ test("an open first-use NO_GO survives a rebase until a later first-use GO or an
   await git(["commit", "-q", "--amend", "-m", "Add the feature, reworded"], ctx.repo);
   const ids = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
   for (const role of ["correctness", "design", "intent"]) await recordMrr(ctx, ids[role], envelope());
-  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /BLOCKED\n- first-use has open findings from an earlier review; rerun this seat to account for them[^\n]*F1: Install fails/);
+  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /BLOCKED\n- first-use NO_GO at \w+; rerun this seat after the fix: F1: Install fails/);
   const rerun = briefIds(await fr(["mrr", "--seats", "first-use"], ctx.repo, ctx.state))["first-use"];
   assert.match(await readFile(path.join(ctx.state, "briefs", `${rerun}.md`), "utf8"), /- F1: Install fails/, "the rerun must account for F1");
   assert.match(await recordMrr(ctx, rerun, envelope("GO", { resolved: ["F1"] })), /Resolved: F1\./);
-  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY on this HEAD/);
+  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /gate at \w+: READY$/m);
 });
 
 test("a required seat's open finding survives a rebase: the rerun must account for it", async () => {
@@ -475,7 +467,7 @@ test("a required seat's open finding survives a rebase: the rerun must account f
   await recordMrr(ctx, ids.correctness, envelope("NO_GO", { findings: ["Real bug"] }));
   for (const role of ["design", "intent"]) await recordMrr(ctx, ids[role], envelope());
   await git(["commit", "-q", "--amend", "-m", "Add the feature, reworded"], ctx.repo);
-  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /missing correctness review; its open findings carry over: F1: Real bug/);
+  assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /correctness last reviewed \w+ \(NO_GO\), not this HEAD; open findings: F1: Real bug/);
   const rerun = briefIds(await fr(["mrr"], ctx.repo, ctx.state));
   assert.match(await readFile(path.join(ctx.state, "briefs", `${rerun.correctness}.md`), "utf8"), /- F1: Real bug/, "the rerun brief delivers F1");
   assert.match(await frFails(["mrr", "--record", await writeOut(ctx, envelope()), "--brief", rerun.correctness], ctx.repo, ctx.state), /missing F1/, "a GO can't drop it");
@@ -483,5 +475,5 @@ test("a required seat's open finding survives a rebase: the rerun must account f
   for (const role of ["design", "intent"]) await recordMrr(ctx, rerun[role], envelope());
   assert.match(await frFails(["gate", "open"], ctx.repo, ctx.state), /correctness NO_GO on this head.*F1: Real bug/);
   await fr(["accept", "--finding", "F1", "--reason", "Known", "--actor", "dev"], ctx.repo, ctx.state);
-  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /READY on this HEAD/);
+  assert.match(await fr(["gate", "open"], ctx.repo, ctx.state), /gate at \w+: READY$/m);
 });

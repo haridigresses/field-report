@@ -78,14 +78,12 @@ function outstanding(reviews, ledger) {
   return [...open.values()];
 }
 
-// A seat's evidence is its reviewed commit nearest HEAD among HEAD and its
-// ancestors back to the merge base; a review of an earlier head carries
-// forward. Its findings are the branch's outstanding ones, so a rebase or
-// amend can't drop them, and any the developer hasn't accepted block. (A
-// reused branch name inherits them too, as "new work, new branch name"
-// expects.)
-export function seatStatus(entries, role, { target, ancestors, ledger = findingLedger(entries) }) {
-  const heads = ancestors || new Map([[target.head, 0]]);
+// A seat's evidence is its latest review, preferring one of HEAD; it counts
+// only if it is of HEAD. Its findings are the branch's outstanding ones, so a
+// rebase or amend can't drop them, and any the developer hasn't accepted
+// block. (A reused branch name inherits them too, as "new work, new branch
+// name" expects.)
+export function seatStatus(entries, role, { target, ledger = findingLedger(entries) }) {
   const all = mrrReviews(entries).filter((review) => review.role === role);
   const acceptance = new Map(entries.filter((entry) => entry.type === "accept").map((entry) => [entry.findingId, entry]));
   const open = [];
@@ -94,11 +92,10 @@ export function seatStatus(entries, role, { target, ancestors, ledger = findingL
     if (acceptance.has(finding.id)) accepted.push({ ...finding, acceptance: acceptance.get(finding.id) });
     else open.push(finding);
   }
-  const mine = all.filter((review) => heads.has(review.head));
-  if (!mine.length) return { role, state: "missing", head: all.at(-1)?.head ?? null, open, accepted };
-  const head = mine.reduce((best, review) => (heads.get(review.head) < heads.get(best) ? review.head : best), mine[0].head);
-  const onHead = mine.filter((review) => review.head === head);
-  return { role, state: open.length ? "blocked" : "satisfied", head, carried: head !== target.head, review: onHead.at(-1), open, accepted };
+  const review = all.findLast((item) => item.head === target.head) || all.at(-1);
+  if (!review) return { role, state: "missing", head: null, open, accepted };
+  const state = review.head !== target.head ? "stale" : open.length ? "blocked" : "satisfied";
+  return { role, state, head: review.head, review, open, accepted };
 }
 
 // One review per seat per exact head: a second look at the same code would
@@ -110,24 +107,25 @@ export function assertSeatOpen(entries, role, head) {
   throw new Error(`${role} already reviewed this head (${done.verdict}); fix on a new head to rerun it${accept}`);
 }
 
-export function evaluateMrr({ target, entries, ancestors }) {
+export function evaluateMrr({ target, entries }) {
   const ledger = findingLedger(entries);
-  const seats = Object.fromEntries(REVIEW_ROLES.map((role) => [role, seatStatus(entries, role, { target, ancestors, ledger })]));
+  const seats = Object.fromEntries(REVIEW_ROLES.map((role) => [role, seatStatus(entries, role, { target, ledger })]));
   // A seat that runs only when asked for counts once it has run: its NO_GO
   // blocks like any other, but it never has to see HEAD.
   for (const role of OPTIONAL_ROLES) {
-    const seat = seatStatus(entries, role, { target, ancestors, ledger });
-    if (seat.state !== "missing") seats[role] = { ...seat, optional: true };
-    else if (seat.open.length) seats[role] = { ...seat, state: "blocked", carried: true, optional: true };
+    const seat = seatStatus(entries, role, { target, ledger });
+    if (seat.state !== "missing" || seat.open.length) seats[role] = { ...seat, state: seat.open.length ? "blocked" : "satisfied", optional: true };
   }
   const reasons = [];
   const notes = [];
   for (const seat of Object.values(seats)) {
     const open = seat.open.map((finding) => `${finding.id}: ${finding.text}`).join(" | ");
     if (seat.state === "missing") reasons.push(`missing ${seat.role} review${open ? `; its open findings carry over: ${open}` : ""}`);
+    // Information, not an instruction: whether to rerun depends on where the PR is.
+    else if (seat.state === "stale") reasons.push(`${seat.role} last reviewed ${short(seat.head)} (${seat.review.verdict}), not this HEAD${open ? `; open findings: ${open}` : ""}`);
     // Findings from a review that isn't the seat's evidence (rewritten away, or never seen by its GO).
     else if (seat.state === "blocked" && seat.review?.verdict !== "NO_GO") reasons.push(`${seat.role} has open findings from an earlier review; rerun this seat to account for them, or record the user's acceptance (fr accept): ${open}`);
-    else if (seat.state === "blocked" && seat.carried) reasons.push(`${seat.role} NO_GO at ${short(seat.head)}; rerun this seat after the fix: ${open}`);
+    else if (seat.state === "blocked" && seat.head !== target.head) reasons.push(`${seat.role} NO_GO at ${short(seat.head)}; rerun this seat after the fix: ${open}`);
     else if (seat.state === "blocked") reasons.push(`${seat.role} NO_GO on this head; fix on a new head and rerun this seat, or record the user's acceptance (fr accept): ${open}`);
     else {
       for (const finding of seat.accepted) notes.push(`${seat.role} ${finding.id} accepted by ${finding.acceptance.actor}: ${finding.acceptance.reason}`);
@@ -136,18 +134,6 @@ export function evaluateMrr({ target, entries, ancestors }) {
     for (const question of seat.review?.questions || []) notes.push(`${seat.role} asks the user: ${question}`);
   }
   return { ready: reasons.length === 0, reasons, notes, seats };
-}
-
-// READY when every panel seat has reviewed HEAD, CARRIED when one relies on
-// an earlier commit's review, BLOCKED otherwise. The developer's skip of the
-// rerun, recorded for this HEAD, turns CARRIED into READY.
-// Carried seats are named even when the gate is BLOCKED, so CARRIED isn't a
-// surprise once the block is fixed.
-export function gateVerdict(gate, reasons, skip = null) {
-  const carried = Object.values(gate.seats).filter((seat) => seat.carried && !seat.optional && seat.state === "satisfied");
-  if (reasons.length) return { word: "BLOCKED", carried };
-  if (!carried.length) return { word: "READY", carried };
-  return { word: skip ? "READY" : "CARRIED", carried, skip };
 }
 
 export function openReasons({ checkout, target }) {

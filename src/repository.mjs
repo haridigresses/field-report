@@ -81,12 +81,6 @@ export async function diffText(target) {
   catch (error) { throw new Error(error.stderr?.trim() || error.message); }
 }
 
-// Lines added plus removed between two commits.
-export async function linesChanged(repoRoot, from, to) {
-  const output = await run("git", ["diff", "--numstat", "--no-ext-diff", "--no-textconv", "--find-renames", from, to, "--"], repoRoot);
-  return output.split("\n").filter(Boolean).reduce((sum, line) => sum + (Number(line.split("\t")[0]) || 0) + (Number(line.split("\t")[1]) || 0), 0);
-}
-
 export async function diffInventory(target) {
   const output = await run("git", ["diff", "--numstat", "--no-ext-diff", "--no-textconv", "--find-renames", target.baseHead, target.tree || target.head, "--"], target.repoRoot);
   let additions = 0;
@@ -121,17 +115,6 @@ export async function openPullRequest(project, branch, cwd = process.cwd()) {
   if (project.githubRepo) args.push("--repo", project.githubRepo);
   const [pr] = JSON.parse(await run("gh", args, cwd));
   return pr ? { number: pr.number, body: pr.body || "" } : null;
-}
-
-// Commits in baseHead..head (HEAD itself included), mapped to how far behind
-// HEAD each is. A seat's review of one of them carries forward. Bounding the
-// walk by the merge base keeps a reused branch name from inheriting reviews
-// of work that was already merged.
-export async function ancestorHeads(repoRoot, head, baseHead) {
-  const commits = (await run("git", ["rev-list", "--topo-order", `${baseHead}..${head}`], repoRoot)).split("\n").filter(Boolean);
-  const result = new Map(commits.map((sha, index) => [sha, index]));
-  result.set(head, 0);
-  return result;
 }
 
 export async function pullRequest(project, branch, cwd = process.cwd()) {

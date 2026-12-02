@@ -9,7 +9,7 @@ description: Write a short spec before building, then get the branch reviewed be
 
 An unanswered product question means the branch isn't ready, whatever the gate says. `fr` doesn't check this; you do.
 
-Field Report records that the work on the current branch was reviewed. `fr` writes review briefs, prints the command that launches each reviewer, records what the reviewers return, and says READY, CARRIED or BLOCKED with the reasons. You run the reviewers. The gate is information for you and the developer; it doesn't stop anything.
+Field Report records that the work on the current branch was reviewed. `fr` writes review briefs, prints the command that launches each reviewer, records what the reviewers return, and says READY or BLOCKED with the reasons. You run the reviewers. The gate is information for you and the developer; it doesn't stop anything.
 
 Everything is keyed to the repository and the current branch. Worktrees of a registered repository share its project. If `fr status` says no project matches this checkout, the repository doesn't use Field Report; leave it alone unless the developer asks you to register it with `fr project add`.
 
@@ -41,9 +41,8 @@ A brief holds only fixed rubric text, the diff, the spec and the developer's cap
 
 Record each seat's result, then check `fr gate open`:
 
-- **READY**: every seat has reviewed HEAD.
-- **CARRIED**: a seat is relying on an earlier commit's review. The gate names the seat and how many lines changed since. Before the pull request is ready, rerun those seats, or, if the developer decides the change since is too small to matter, record their decision with `fr skip --actor <their name>`. A skip turns CARRIED into READY for that HEAD only, and records the carried seats and the lines changed since each. Record it only when the developer said so.
-- **BLOCKED**: a seat is missing, a NO_GO is open, or the checkout doesn't match. The gate still names any carried seats, so you know what to rerun once the block is fixed.
+- **READY**: correctness, design and intent each reviewed this exact HEAD, and no finding is open unless the developer accepted it.
+- **BLOCKED**: otherwise. A seat is missing, a NO_GO is open, or the checkout doesn't match. When a seat last reviewed an earlier commit, the gate names the seat and that commit.
 
 How seats work:
 
@@ -52,7 +51,7 @@ How seats work:
 - A seat's rerun brief lists its open findings by ID. The reviewer must account for each one as resolved or still present, so a GO can't silently drop one.
 - Reviewer questions are printed with the gate. A question that needs the developer goes to them; until they answer it, the branch isn't ready.
 
-After the first full panel, keep using CRR through feature work and bot fixes. HEAD moving is not a reason to rerun MRR. Once the pull request is ready, the gate turning CARRIED during bot and CI fixes is expected: do nothing about it until the developer asks for a final MRR. If the change since the last panel looks too small to matter, say so and let the developer decide; diff size is a rough proxy for risk, not the test.
+Before the pull request is marked ready, rerun stale seats without asking: `fr mrr` briefs every seat that hasn't reviewed HEAD. After it's ready, HEAD moving isn't a reason to rerun: keep using CRR through bot and CI fixes, and let the gate keep naming the seats that didn't see the latest commit. A final MRR runs when the developer asks for one.
 
 **TRR (tabula rasa review)** is an unrecorded second opinion on whether the shape is right. Run it when the developer asks, or suggest it on a long or complex branch (ten or more commits, or thousands of lines, as rough signs) and wait for a yes. `fr trr` writes a fully cold brief, the rubric and the diff only, and prints a launch command for each panel seat's default model. Give the reviewers nothing else: not the conversation, the spec, the MRR findings, or the history of the branch. Present the writeups under their own heading, each with its stay-or-rebuild call. Cuts the developer accepts become new commits with CRR as usual. A TRR doesn't call for an MRR; if the developer asked for both, run them side by side.
 
