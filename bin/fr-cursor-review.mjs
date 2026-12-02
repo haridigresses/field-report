@@ -8,8 +8,8 @@ import { pathToFileURL } from "node:url";
 // Launch cursor-agent with HOME pointed at a temp dir holding an empty
 // user-level ~/.cursor/mcp.json and a copy of the user's CLI config patched
 // to be read-only: no file writes and only read-only inspection commands.
-// Cursor's sandbox stays off: with it on, Cursor wrote files despite the
-// deny rules. The real config is never edited.
+// Cursor's sandbox stays off (see assertSandboxOff): with it on, shell
+// commands outside the allow list can write. The real config is never edited.
 // Repository-scoped Cursor MCP in the working tree is not hidden; reviewers
 // are still told not to use MCP.
 
@@ -55,7 +55,15 @@ export function isolatedCursorHome(realHome = os.homedir(), platform = process.p
   return home;
 }
 
+// With Cursor's sandbox on, shell commands outside the allow list still run
+// and can write to the checkout, so the deny rules no longer hold.
+export function assertSandboxOff(args) {
+  const values = args.flatMap((arg, i) => arg === "--sandbox" ? [args[i + 1]] : arg.startsWith("--sandbox=") ? [arg.slice("--sandbox=".length)] : []);
+  if (values.some((value) => value !== "disabled")) throw new Error("--sandbox must be disabled: with Cursor's sandbox on, shell commands outside the allow list can write to the checkout. If a host blocks the launch, allow fr-cursor-review in that host's permissions instead.");
+}
+
 export async function runWithEmptyUserMcp(command, args, { home = os.homedir(), env = process.env, spawnFn = spawn } = {}) {
+  assertSandboxOff(args);
   const isolated = isolatedCursorHome(home);
   const childEnv = { ...env, HOME: isolated };
   const cleanup = () => { try { rmSync(isolated, { recursive: true, force: true }); } catch {} };
