@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, readlink, rm, writeFile } from "node:fs/promi
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { isolatedCursorHome, READ_ONLY_PERMISSIONS, runWithEmptyUserMcp, userMcpPath } from "../bin/fr-cursor-review.mjs";
+import { assertSandboxOff, isolatedCursorHome, READ_ONLY_PERMISSIONS, runWithEmptyUserMcp, userMcpPath } from "../bin/fr-cursor-review.mjs";
 
 test("Cursor review helper does not write the live user MCP file", async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "fr-cursor-review-"));
@@ -124,3 +124,11 @@ test("fr-cursor-review runs when its path has a space or goes through a symlink"
   }
 });
 
+
+test("refuses to run with Cursor's sandbox on", async () => {
+  for (const args of [["--sandbox", "enabled"], ["--sandbox=enabled"], ["--print", "--sandbox"]]) assert.throws(() => assertSandboxOff(args), /--sandbox must be disabled/);
+  for (const args of [["--sandbox", "disabled"], ["--sandbox=disabled"], ["--print"]]) assert.doesNotThrow(() => assertSandboxOff(args));
+  let spawned = false;
+  await assert.rejects(runWithEmptyUserMcp("cursor-agent", ["--sandbox", "enabled"], { spawnFn: () => { spawned = true; } }), /--sandbox must be disabled/);
+  assert.equal(spawned, false);
+});
