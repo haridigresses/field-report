@@ -27,12 +27,17 @@ export function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-// A checkout's root and the GitHub repository its origin points at, or null.
+// A clone's main checkout root (not a linked worktree's, which may be
+// removed) and the GitHub repository its origin points at, or null.
 export async function cloneOf(cwd) {
   try {
-    const [root, url] = await Promise.all([run("git", ["rev-parse", "--show-toplevel"], cwd, 10_000), run("git", ["remote", "get-url", "origin"], cwd, 10_000)]);
+    const [top, common, url] = await Promise.all([
+      run("git", ["rev-parse", "--show-toplevel"], cwd, 10_000),
+      gitCommonDir(cwd),
+      run("git", ["remote", "get-url", "origin"], cwd, 10_000)
+    ]);
     const slug = githubSlug(url);
-    return slug ? { root, slug } : null;
+    return slug ? { root: common && path.basename(common) === ".git" ? path.dirname(common) : top, slug } : null;
   } catch { return null; }
 }
 

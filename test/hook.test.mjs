@@ -111,7 +111,12 @@ test("an unregistered clone of a registered GitHub repository gets a notice, not
   const line = hook(clone).hookSpecificOutput.additionalContext;
   assert.match(line, /^Field Report is used for acme\/widget \(.+\), but this clone isn't registered, so it is off here\. Ask the developer/);
   for (const project of ["widget, base main", "widget-release, base release"]) assert.ok(line.includes(project), project);
-  assert.ok(line.endsWith(`fr project add <id> --repo '${await realpath(clone)}' --github acme/widget --base <base>`), line);
+  assert.ok(line.endsWith(`fr project add <id> --repo '${await realpath(clone)}' --github acme/widget --base <base>. Once it is registered, use the field-report skill.`), line);
+  await exec("git", ["-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: clone });
+  const worktree = path.join(root, "clone-wt");
+  await exec("git", ["worktree", "add", "-q", "-b", "side", worktree], { cwd: clone });
+  assert.ok(hook(worktree).hookSpecificOutput.additionalContext.includes(`--repo '${await realpath(clone)}'`), "a worktree suggests its main clone");
+
   assert.match(hook(repo).hookSpecificOutput.additionalContext, /^Field Report is active for widget/, "a registered checkout is unchanged");
   assert.deepEqual(hook(other), {}, "an unrelated repository stays silent");
 });

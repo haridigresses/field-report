@@ -527,7 +527,7 @@ async function sessionStart() {
       const clone = await cloneOf(dir);
       const shared = clone && projects.filter((project) => project.githubRepo?.toLowerCase() === clone.slug);
       if (!shared?.length) continue;
-      const line = `Field Report is used for ${clone.slug} (${shared.map((project) => `${project.id}, base ${project.baseBranch}`).join("; ")}), but this clone isn't registered, so it is off here. Ask the developer whether to register it: fr project add <id> --repo ${shellQuote(clone.root)} --github ${clone.slug} --base <base>`;
+      const line = `Field Report is used for ${clone.slug} (${shared.map((project) => `${project.id}, base ${project.baseBranch}`).join("; ")}), but this clone isn't registered, so it is off here. Ask the developer whether to register it: fr project add <id> --repo ${shellQuote(clone.root)} --github ${clone.slug} --base <base>. Once it is registered, use the field-report skill.`;
       return process.stdout.write(`${JSON.stringify(sessionStartOutput(payload, line))}\n`);
     }
   } catch {}
