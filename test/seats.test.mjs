@@ -25,10 +25,10 @@ test("the example config seats a three-lab panel, ships read-only review command
   assert.match(firstUse, /codex exec .*-s workspace-write .*exclude_slash_tmp=true .*exclude_tmpdir_env_var=true .*-C \{sandbox\}/);
   assert.match(firstUse, /claude --print --permission-mode acceptEdits .*--setting-sources "" .*"allowUnsandboxedCommands":false/);
   const commands = Object.values(config.models).filter((model) => !model.launch.includes("{sandbox}")).map((model) => model.launch).join("\n");
-  for (const cli of [/codex exec .*-s read-only --ignore-user-config/, /fr-cursor-review --model cursor-grok-4\.6-high --print --output-format text --sandbox disabled/, /claude --print .*--strict-mcp-config --mcp-config '\{"mcpServers":\{\}\}'/, /agy --disable-slash-commands .*"allow": \["command\(\{diff\}\)", .*"deny": \["write_file\(\*\)", "edit_file\(\*\)", "mcp\(\*\)"\]/]) assert.match(commands, cli);
+  for (const cli of [/codex exec .*-s read-only --ignore-user-config/, /fr-cursor-review --model cursor-grok-4\.6-high --print --output-format text --trust/, /claude --print .*--strict-mcp-config --mcp-config '\{"mcpServers":\{\}\}'/, /agy --disable-slash-commands .*"allow": \["command\(\{diff\}\)", .*"deny": \["write_file\(\*\)", "edit_file\(\*\)", "mcp\(\*\)"\]/]) assert.match(commands, cli);
   // Plain-text output: recording finds the JSON object, so no CLI needs its own unwrapper.
   assert.match(config.models["gemini-4-neon"].launch, /--add-dir "\$\(dirname \{prompt\}\)" .*-p "Read the review brief at \{prompt\} in full/, "agy reads the brief by path, not as an argument");
-  assert.doesNotMatch(commands, /command\(git |command\(rg|\$\(cat|claude-aws|--json|--output-format (json|stream-json)|devin/);
+  assert.doesNotMatch(commands, /command\(git |command\(rg|\$\(cat|claude-aws|--json|--output-format (json|stream-json)|--sandbox|devin/);
 });
 
 test("the config rejects malformed models and seats, and names the old format", () => {

@@ -8,8 +8,9 @@ import { pathToFileURL } from "node:url";
 // Launch cursor-agent with HOME pointed at a temp dir holding an empty
 // user-level ~/.cursor/mcp.json and a copy of the user's CLI config patched
 // to be read-only: no file writes and only read-only inspection commands.
-// Cursor's sandbox stays off (see assertSandboxOff): with it on, shell
-// commands outside the allow list can write. The real config is never edited.
+// Cursor's sandbox stays off (passed here, and checked by assertSandboxOff):
+// with it on, shell commands outside the allow list can write. The real
+// config is never edited.
 // Repository-scoped Cursor MCP in the working tree is not hidden; reviewers
 // are still told not to use MCP.
 
@@ -64,11 +65,12 @@ export function assertSandboxOff(args) {
 
 export async function runWithEmptyUserMcp(command, args, { home = os.homedir(), env = process.env, spawnFn = spawn } = {}) {
   assertSandboxOff(args);
+  const fullArgs = args.some((arg) => arg === "--sandbox" || arg.startsWith("--sandbox=")) ? args : ["--sandbox", "disabled", ...args];
   const isolated = isolatedCursorHome(home);
   const childEnv = { ...env, HOME: isolated };
   const cleanup = () => { try { rmSync(isolated, { recursive: true, force: true }); } catch {} };
   return new Promise((resolve, reject) => {
-    const child = spawnFn(command, args, { stdio: "inherit", env: childEnv });
+    const child = spawnFn(command, fullArgs, { stdio: "inherit", env: childEnv });
     const onSigint = () => { try { child.kill("SIGINT"); } catch {} };
     const onSigterm = () => { try { child.kill("SIGTERM"); } catch {} };
     process.on("SIGINT", onSigint);
