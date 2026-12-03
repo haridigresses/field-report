@@ -120,15 +120,32 @@ test("fr-cursor-review runs when its path has a space or goes through a symlink"
   const env = { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}` };
   for (const entry of [script, link]) {
     const { stdout } = await new Promise((resolve, reject) => execFile(process.execPath, [entry, "--print", "hi"], { env }, (error, out) => (error ? reject(error) : resolve({ stdout: out }))));
-    assert.equal(stdout.trim(), "fake cursor-agent --print hi", entry);
+    assert.equal(stdout.trim(), "fake cursor-agent --sandbox disabled --print hi", entry);
   }
 });
 
 
-test("refuses to run with Cursor's sandbox on", async () => {
+test("passes --sandbox disabled by default, preserves an explicit disabled flag, and refuses sandbox on", async () => {
   for (const args of [["--sandbox", "enabled"], ["--sandbox=enabled"], ["--print", "--sandbox"]]) assert.throws(() => assertSandboxOff(args), /--sandbox must be disabled/);
   for (const args of [["--sandbox", "disabled"], ["--sandbox=disabled"], ["--print"]]) assert.doesNotThrow(() => assertSandboxOff(args));
-  let spawned = false;
-  await assert.rejects(runWithEmptyUserMcp("cursor-agent", ["--sandbox", "enabled"], { spawnFn: () => { spawned = true; } }), /--sandbox must be disabled/);
-  assert.equal(spawned, false);
+  const seen = [];
+  const spawnFn = (_command, args) => {
+    seen.push(args);
+    const child = new EventEmitter();
+    child.kill = () => {};
+    queueMicrotask(() => child.emit("exit", 0, null));
+    return child;
+  };
+  await runWithEmptyUserMcp("cursor-agent", ["--print"], { spawnFn });
+  await runWithEmptyUserMcp("cursor-agent", ["--sandbox", "disabled", "--print"], { spawnFn });
+  await runWithEmptyUserMcp("cursor-agent", ["--sandbox=disabled", "--print"], { spawnFn });
+  assert.deepEqual(seen, [
+    ["--sandbox", "disabled", "--print"],
+    ["--sandbox", "disabled", "--print"],
+    ["--sandbox=disabled", "--print"]
+  ]);
+  for (const bad of [["--sandbox", "enabled"], ["--sandbox=enabled"], ["--print", "--sandbox"]]) {
+    await assert.rejects(runWithEmptyUserMcp("cursor-agent", bad, { spawnFn }), /--sandbox must be disabled/);
+  }
+  assert.equal(seen.length, 3);
 });

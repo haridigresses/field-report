@@ -8,7 +8,7 @@
       "launch": "cd {repo} && codex exec -m {model} -s read-only --ignore-user-config --color never -o {output} -C {repo} - < {prompt}"
     },
     "grok-4.6": {
-      "launch": "cd {repo} && fr-cursor-review --model cursor-grok-4.6-high --print --output-format text --sandbox disabled --trust < {prompt} > {output}"
+      "launch": "cd {repo} && fr-cursor-review --model cursor-grok-4.6-high --print --output-format text --trust < {prompt} > {output}"
     },
     "claude-opus-5-5": {
       "launch": "cd {repo} && claude --print --permission-mode dontAsk --allowedTools \"Read,Grep,Glob,Bash({diff})\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --no-session-persistence --model {model} < {prompt} > {output}"
