@@ -11,7 +11,7 @@ An unanswered product question means the branch isn't ready, whatever the gate s
 
 Field Report records that the work on the current branch was reviewed. `fr` writes review briefs, prints the command that launches each reviewer, records what the reviewers return, and says READY or BLOCKED with the reasons. You run the reviewers. The gate is information for you and the developer; it doesn't stop anything.
 
-Everything is keyed to the repository and the current branch. Worktrees of a registered repository share its project. If `fr status` says no project matches this checkout, the repository doesn't use Field Report; leave it alone unless the developer asks you to register it with `fr project add`.
+Everything is keyed to the repository and the current branch. Worktrees of a registered repository share its project. If `fr status` says no project matches this checkout, the repository doesn't use Field Report; leave it alone unless the developer asks you to register it with `fr project add`. If the session starts with a line saying this clone of a Field Report repository isn't registered, ask the developer whether to register it, and with which id and base; don't register it on your own.
 
 In a registered repository, a prompt hook keeps each message the developer sends, word for word, with the end of the message of yours it answers where the host provides it. The intent seat reads those messages, not your summaries of them. Ask the developer questions in plain text in the conversation, not through a question dialog or form, so the question and the answer are both captured.
 

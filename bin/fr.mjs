@@ -6,8 +6,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeReview, parseEnvelope } from "../src/envelope.mjs";
 import { assertSeatOpen, botsReasons, evaluateMrr, findingLedger, openReasons, REVIEW_ROLES, seatStatus, validateReview } from "../src/policy.mjs";
-import { branchAt, checkout, cloneHead, crrTarget, diffInventory, diffText, gitCommonDir, inspectCommand, mrrTarget, openPullRequest, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
-import { configPath, configSource, launchCommand, loadConfig, SEAT_ROLES } from "../src/seats.mjs";
+import { branchAt, checkout, cloneHead, cloneOf, crrTarget, diffInventory, diffText, gitCommonDir, inspectCommand, mrrTarget, openPullRequest, projectFor, pullRequest, stagedTree } from "../src/repository.mjs";
+import { configPath, configSource, launchCommand, loadConfig, SEAT_ROLES, shellQuote } from "../src/seats.mjs";
 import { createStore, defaultStateRoot, destinationTarget } from "../src/store.mjs";
 import { doctor, formatDoctor } from "../src/doctor.mjs";
 import { HOSTS, payloadDirs, sessionStartOutput } from "../src/hosts.mjs";
@@ -519,6 +519,15 @@ async function sessionStart() {
       const match = await projectFor(projects, dir);
       if (!match) continue;
       const line = `Field Report is active for ${match.id} (base ${match.baseBranch}); use the field-report skill.`;
+      return process.stdout.write(`${JSON.stringify(sessionStartOutput(payload, line))}\n`);
+    }
+    // A clone of a repository Field Report is used for, but not registered:
+    // say so, since several projects can share one GitHub repository.
+    for (const dir of payloadDirs(payload, process.cwd())) {
+      const clone = await cloneOf(dir);
+      const shared = clone && projects.filter((project) => project.githubRepo?.toLowerCase() === clone.slug);
+      if (!shared?.length) continue;
+      const line = `Field Report is used for ${clone.slug} (${shared.map((project) => `${project.id}, base ${project.baseBranch}`).join("; ")}), but this clone isn't registered, so it is off here. Ask the developer whether to register it: fr project add <id> --repo ${shellQuote(clone.root)} --github ${clone.slug} --base <base>. Once it is registered, use the field-report skill.`;
       return process.stdout.write(`${JSON.stringify(sessionStartOutput(payload, line))}\n`);
     }
   } catch {}

@@ -109,7 +109,7 @@ export function loadConfig() {
 
 export function configSource() { loadConfig(); return active.source; }
 
-const shellQuote = (value) => `'${String(value).replaceAll("'", "'\"'\"'")}'`;
+export const shellQuote = (value) => `'${String(value).replaceAll("'", "'\"'\"'")}'`;
 
 // The model's launch command with its placeholders filled in. It runs with
 // FIELD_REPORT_REVIEW set, so the reviewer's own hooks know it isn't the
