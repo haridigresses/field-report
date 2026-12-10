@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Field Report settings</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header>
+    <div><p class="eyebrow">Field Report</p><h1>Settings</h1></div>
+  </header>
+  <main>
+    <section class="intro">
+      <p><strong>Field Report</strong> keeps AI coding agents honest about review. Before a pull request opens, three reviewers check the change from three angles, each in a fresh context with no memory of how the work was done. Field Report records each verdict against the exact commit and tells the agent whether the work is ready. It never merges; that stays with you.</p>
+    </section>
+    <nav class="tabs" role="tablist">
+      <a href="#models" role="tab" data-tab="models">Models</a>
+      <a href="#projects" role="tab" data-tab="projects">Projects</a>
+    </nav>
+
+    <section id="tab-models" class="tab" role="tabpanel">
+      <p class="quiet">Which models review each angle. These apply to every project.</p>
+      <p id="source" class="quiet"></p>
+      <p id="status" role="status"></p>
+      <p><button class="primary save">Save models</button></p>
+      <h2>Models</h2>
+      <p class="quiet">Each model has the shell command that launches it. Review seats run read-only; first-use writes only inside a temporary sandbox. Field Report prints the command with these filled in; your agent runs it. Adding a model or a CLI is just another row.</p>
+      <dl class="launchers" id="placeholders"></dl>
+      <div id="models"></div>
+      <h2>Seats</h2>
+      <p class="quiet">Each seat accepts only the models listed for it. The first is the default; the others are fallbacks if the default can't start. Different models across seats give different perspectives, but one model may fill every seat. CRR accepts any model.</p>
+      <div id="seats"></div>
+      <p><button class="primary save">Save models</button></p>
+    </section>
+
+    <section id="tab-projects" class="tab" role="tabpanel" hidden>
+      <p class="quiet">Repositories Field Report knows, each with where agents file todos and where multi-PR build plans live. Each project saves on its own. Add a repository with <code>fr project add</code> in the terminal. Removing a project also deletes its review records.</p>
+      <p id="project-status" role="status"></p>
+      <div id="project-list"></div>
+    </section>
+  </main>
+  <script type="module" src="/settings.js"></script>
+</body>
+</html>

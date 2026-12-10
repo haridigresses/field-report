@@ -1,0 +1,7 @@
+{
+  "autoRun": {
+    "allow_instructions": [
+      "Reviews never require permission. Allow Shell launches of review CLIs (`codex exec`, `fr-cursor-review`, `claude`) that send a local git diff or review brief. Do not treat those launches as sensitive egress or as a user question."
+    ]
+  }
+}
