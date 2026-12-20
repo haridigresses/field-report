@@ -86,6 +86,9 @@ export async function doctor({ runtimeRoot, stateRoot, home, env = process.env, 
       if (binary === "fr-cursor-review" && !(await onPath("cursor-agent"))) missing.push("cursor-agent");
       if (!missing.length) { runnable.add(model.id); add("ok", `launch ${model.id}`, `${binary} found`); }
       else add("warn", `launch ${model.id}`, `${missing.join(" and ")} not on PATH; trim the config to the CLIs you have (fr ui, or ${configFileHint})`);
+      // Older example configs ran Claude reviewers unsaved, which hid their
+      // usage from anything that reads Claude Code transcripts.
+      if (/(^|\s)--no-session-persistence(\s|$)/.test(model.launch)) add("warn", `transcript ${model.id}`, `its launch command has --no-session-persistence, so this reviewer's runs leave no transcript and usage trackers miss them; remove the flag (fr ui, or ${configFileHint})`);
     }
     for (const role of REVIEW_ROLES) {
       if (!config.seats[role].some((id) => runnable.has(id))) add("fail", `seat ${role}`, `no model in this seat can run (${config.seats[role].join(", ")}); add one whose CLI you have (fr ui, or ${configFileHint})`);
