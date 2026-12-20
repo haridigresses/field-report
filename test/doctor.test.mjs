@@ -13,11 +13,12 @@ import { parseConfig } from "../src/seats.mjs";
 const exec = promisify(execFile);
 const runtimeRoot = path.resolve(".");
 
-const config = parseConfig({
+const rawConfig = {
   schemaVersion: 2,
   models: { "cursor-x": { launch: "cd {repo} && fr-cursor-review --model x < {prompt}" }, "gpt-x": { launch: "cd {repo} && codex exec -m {model} < {prompt}" }, "claude-x": { launch: "cd {repo} && command claude --print < {prompt}" }, "spare-x": { launch: "devin -p" } },
   seats: { correctness: ["gpt-x"], design: ["gpt-x"], intent: ["claude-x"] }
-});
+};
+const config = parseConfig(rawConfig);
 
 // A temp HOME after install, with fake host CLIs on PATH.
 async function installedHome(binaries = ["codex", "claude", "devin", "cursor-agent"]) {
@@ -69,6 +70,20 @@ test("doctor fails a missing hook or skill link and a seat with no runnable mode
   assert.match(byLabel(later, "launch claude-x").detail, /trim the config to the CLIs you have \(fr ui, or the config file\)/);
   assert.equal(byLabel(later, "seat intent").level, "fail", "intent lists only claude-x");
   assert.equal(byLabel(later, "seat correctness"), undefined);
+});
+
+test("doctor warns when a launch command runs its reviewer without saving a transcript", async () => {
+  const { home, env, stateRoot } = await installedHome();
+  const unsaved = parseConfig({ ...structuredClone(rawConfig), models: { ...rawConfig.models, "claude-x": { launch: "cd {repo} && claude --print --no-session-persistence < {prompt}" } } });
+  const results = await doctor({ runtimeRoot, stateRoot, home, env, nodeVersion: "24.1.0", loadConfig: () => unsaved, probe });
+  assert.equal(byLabel(results, "transcript claude-x").level, "warn");
+  assert.match(byLabel(results, "transcript claude-x").detail, /leave no transcript/);
+  assert.equal(byLabel(results, "transcript gpt-x"), undefined);
+});
+
+test("the example config saves every reviewer's transcript", async () => {
+  const { readFile } = await import("node:fs/promises");
+  assert.doesNotMatch(await readFile(path.join(runtimeRoot, "config", "config.example.json"), "utf8"), /--no-session-persistence/);
 });
 
 test("doctor reports an uninstalled machine and a config it cannot read", async () => {
